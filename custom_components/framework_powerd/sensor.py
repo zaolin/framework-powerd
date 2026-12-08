@@ -43,6 +43,7 @@ async def async_setup_entry(
         LifetimeEnergySensor(coordinator),
         TunableModeSensor(coordinator),
         DaemonHealthSensor(coordinator),
+        ConfigurationSensor(coordinator),
         NVMeStatusSensor(coordinator),
     ]
 
@@ -253,12 +254,7 @@ class PowerModeSensor(FrameworkEntity, SensorEntity):
 
     @property
     def native_value(self):
-        mode = self.coordinator.data.get("mode")
-        # Older daemons reported the internal tunable gate here. The pinned
-        # APU profile is always "balanced".
-        if mode in ("performance", "powersave"):
-            return "balanced"
-        return mode
+        return self.coordinator.data.get("mode")
 
 
 class TunableModeSensor(FrameworkEntity, SensorEntity):
@@ -272,11 +268,11 @@ class TunableModeSensor(FrameworkEntity, SensorEntity):
     @property
     def native_value(self):
         data = self.coordinator.data
-        mode = data.get("tunable_mode")
-        if not mode:
-            legacy = data.get("mode")
-            mode = legacy if legacy in ("performance", "powersave") else None
-        return mode
+        if "tunable_mode" in data:
+            mode = data.get("tunable_mode")
+            return mode if mode in ("performance", "powersave") else None
+        legacy = data.get("mode")
+        return legacy if legacy in ("performance", "powersave") else None
 
 
 class GamePIDSensor(FrameworkEntity, SensorEntity):
@@ -1001,6 +997,31 @@ class NVMeStatusSensor(StorageSensorBase):
                 for device in devices
             ],
         }
+
+
+class ConfigurationSensor(FrameworkEntity, SensorEntity):
+    """Sanitized file-backed daemon configuration mirrored from /status."""
+
+    _attr_name = "Configuration"
+    _attr_unique_id = "configuration"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:cog-outline"
+
+    @property
+    def available(self):
+        return self.coordinator.last_update_success and "config" in (self.coordinator.data or {})
+
+    @property
+    def native_value(self):
+        return "synced" if self.coordinator.data.get("config") else None
+
+    @property
+    def extra_state_attributes(self):
+        attrs = dict(self.coordinator.data.get("config") or {})
+        attrs["restart_required"] = bool(
+            self.coordinator.data.get("restart_required", False)
+        )
+        return attrs
 
 
 class DaemonHealthSensor(FrameworkEntity, SensorEntity):

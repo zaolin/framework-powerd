@@ -47,8 +47,8 @@ type PowerMonitor struct {
 	peripherals *peripherals.PeripheralEstimator
 
 	// modeProvider returns the current tunable state ("performance" or
-	// "powersave") for peripheral estimation. May be nil. With the balanced
-	// APU pinning this is the internal tunable gate, not the reported mode.
+	// "powersave") for peripheral estimation. May be nil. This is the internal
+	// tunable gate, not the selected platform profile.
 	modeProvider func() string
 
 	// History Tracking

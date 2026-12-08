@@ -37,7 +37,7 @@ import (
 // version is injected at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
-// initialProfileBackoff delays the retries that apply the initial balanced
+// initialProfileBackoff delays the retries that apply the initial platform
 // profile. power-profiles-daemon is ordered after multi-user.target, so it can
 // still be starting when this service becomes ready. The total wait is 58 s.
 var initialProfileBackoff = []time.Duration{
@@ -124,6 +124,8 @@ func runServer() {
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
 	}
+	configPath := config.ResolvePath(CLI.Serve.Config)
+	persistedCfg := cfg.Clone()
 
 	// CLI flags override config file values. The flags are pointers so we can
 	// tell "not provided" (nil) apart from an explicit value, including an
@@ -131,6 +133,9 @@ func runServer() {
 	applyCLIOverrides(cfg)
 
 	if err := cfg.Server.Validate(); err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
+	if err := cfg.Power.Validate(); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
 	}
 	if err := cfg.Metrics.Validate(); err != nil {
@@ -178,6 +183,7 @@ func runServer() {
 	}
 
 	pm := power.NewPowerManager()
+	pm.SetPlatformProfile(cfg.Power.GetPlatformProfile())
 	pm.Debug = CLI.Serve.Debug
 
 	if err := pm.ValidateTools(); err != nil {
@@ -369,7 +375,7 @@ func runServer() {
 	periphEst.LogDetection()
 	powerMon.SetPeripherals(periphEst)
 	// Peripheral estimation needs the active/idle tunable state, not the
-	// reported "balanced" profile — see CurrentTunableState.
+	// selected platform profile — see CurrentTunableState.
 	powerMon.SetModeProvider(pm.CurrentTunableState)
 
 	// Restore aggregated energy metrics before monitoring starts.
@@ -530,11 +536,40 @@ func runServer() {
 	defer ledCancel()
 	ledDone := make(chan struct{})
 
+	configStore := config.NewStore(configPath, &persistedCfg)
+	configStore.SetApply(func(old, updated config.Config) error {
+		if old.Power.PlatformProfile != updated.Power.PlatformProfile {
+			pm.SetPlatformProfile(updated.Power.GetPlatformProfile())
+			if err := pm.ApplyPlatformProfile(); err != nil {
+				return err
+			}
+		}
+		if old.Fan.Mode != updated.Fan.Mode && fanMonitor != nil {
+			if err := fanMonitor.SetMode(updated.Fan.Mode); err != nil {
+				return err
+			}
+		}
+		if old.LED.Mode != updated.LED.Mode && ledController != nil {
+			if err := ledController.SetMode(context.Background(), updated.LED.Mode); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
 	// Start API Server (S3+S8: dedicated mux, explicit timeouts, body limits)
 	// Collect static system info once at startup.
 	sysInfo := sysinfo.Collect()
 
 	apiServer := api.NewServer(pm, powerMon, jwtSecret, smartdMonitor, nvmeMonitor, llmMonitor, npuMonitor, fanMonitor, gpuMonitor, sysInfo, networkMonitor, ledController)
+	apiServer.SetConfigStore(configStore)
+	restartRequested := make(chan struct{}, 1)
+	apiServer.SetRestartFunc(func() {
+		select {
+		case restartRequested <- struct{}{}:
+		default:
+		}
+	})
 
 	mux := http.NewServeMux()
 
@@ -552,6 +587,8 @@ func runServer() {
 	networkHandler := apiServer.AuthMiddleware(apiServer.HandleNetworkStats)
 	ledStatsHandler := apiServer.AuthMiddleware(apiServer.HandleLEDStats)
 	ledModeHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleLEDMode))
+	configHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleConfig))
+	restartHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleRestart))
 
 	// When auth is disabled (--disable-auth), AuthMiddleware passes through.
 	if authEnabled {
@@ -576,6 +613,8 @@ func runServer() {
 	mux.HandleFunc("/network/stats", networkHandler)
 	mux.HandleFunc("/led/stats", ledStatsHandler)
 	mux.HandleFunc("/led/mode", ledModeHandler)
+	mux.HandleFunc("/config", configHandler)
+	mux.HandleFunc("/daemon/restart", restartHandler)
 	// S8: 404 catch-all for unmatched paths.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
@@ -696,6 +735,8 @@ func runServer() {
 		log.Printf("HTTP server error: %v", err)
 	case <-stop:
 		log.Println("Shutting down...")
+	case <-restartRequested:
+		log.Println("Restart requested via API, shutting down...")
 	}
 
 	close(shutdownStarted)

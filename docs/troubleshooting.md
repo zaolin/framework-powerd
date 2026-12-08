@@ -21,7 +21,7 @@ sudo apt install power-profiles-daemon
 sudo pacman -S power-profiles-daemon
 ```
 
-`turbostat`, `powertop`, `scxctl` and `iw` are optional.
+`turbostat`, `scxctl` and `iw` are optional. `powerprofilesctl` remains required.
 
 ## CPU power and energy stay at zero
 
@@ -254,7 +254,8 @@ framework-powerd serve --debug
 ```
 
 Or add `--debug` to `ExecStart` in a drop-in unit. Debug mode logs device
-hotplug, input activity and failed optional sysfs writes.
+hotplug, input activity and failed optional `iw` power-save changes. Other
+sysfs write failures are logged unconditionally.
 
 ## NPU sensors are missing or show zero
 

@@ -28,7 +28,7 @@ func TestHandleLEDStats(t *testing.T) {
 	controller := led.NewController(config.LEDConfig{Mode: "off"})
 	controller.SetRunner(stubLEDRunner{available: false})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, controller,
 	)
 
@@ -55,7 +55,7 @@ func TestHandleLEDModeOff(t *testing.T) {
 	controller := led.NewController(config.LEDConfig{Mode: "off"})
 	controller.SetRunner(stubLEDRunner{available: false})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, controller,
 	)
 
@@ -76,7 +76,7 @@ func TestHandleLEDModeWithoutTool(t *testing.T) {
 	controller := led.NewController(config.LEDConfig{Mode: "off"})
 	controller.SetRunner(stubLEDRunner{available: false})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, controller,
 	)
 
@@ -94,7 +94,7 @@ func TestHandleLEDModeInvalid(t *testing.T) {
 	controller := led.NewController(config.LEDConfig{Mode: "off"})
 	controller.SetRunner(stubLEDRunner{available: false})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, controller,
 	)
 
@@ -109,7 +109,7 @@ func TestHandleLEDModeInvalid(t *testing.T) {
 
 func TestHandleLEDStatsDisabled(t *testing.T) {
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, nil,
 	)
 
@@ -125,7 +125,7 @@ func TestHandleStatusIncludesLED(t *testing.T) {
 	controller := led.NewController(config.LEDConfig{Mode: "off"})
 	controller.SetRunner(stubLEDRunner{available: false})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, controller,
 	)
 

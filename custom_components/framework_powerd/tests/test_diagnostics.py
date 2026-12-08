@@ -16,7 +16,7 @@ def _run(entry, hass):
 def test_diagnostics_redacts_token_and_jwt_secret():
     coordinator = SimpleNamespace(
         data={
-            "mode": "balanced",
+            "mode": "performance",
             "jwt_secret": "top-secret",
             "nested": {"token": "also-secret", "value": 1},
         },

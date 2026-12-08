@@ -22,6 +22,7 @@ from .const import DOMAIN, CONF_NOTIFY_SERVICE, FAN_MODES, LED_MODES, NPU_POWER_
 SERVICE_SET_MODE = "set_mode"
 SERVICE_RESET_IDLE = "reset_idle"
 SERVICE_REFRESH = "refresh"
+SERVICE_SET_CONFIG = "set_config"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ PLATFORMS: list[Platform] = [
     Platform.SELECT,
     Platform.BUTTON,
     Platform.NUMBER,
+    Platform.SWITCH,
 ]
 
 
@@ -59,9 +61,15 @@ async def _async_register_services(hass: HomeAssistant) -> None:
         for coordinator in _coordinators():
             await coordinator.async_request_refresh()
 
+    async def _async_set_config(call) -> None:
+        config = call.data.get("config") or {}
+        for coordinator in _coordinators():
+            await coordinator.async_update_config(config)
+
     hass.services.async_register(DOMAIN, SERVICE_SET_MODE, _async_set_mode)
     hass.services.async_register(DOMAIN, SERVICE_RESET_IDLE, _async_reset_idle)
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, _async_refresh)
+    hass.services.async_register(DOMAIN, SERVICE_SET_CONFIG, _async_set_config)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -94,7 +102,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             coordinator.shutdown_dynamic_registrar()
         hass.data[DOMAIN].pop(entry.entry_id)
         if not hass.data[DOMAIN]:
-            for service in (SERVICE_SET_MODE, SERVICE_RESET_IDLE, SERVICE_REFRESH):
+            for service in (
+                SERVICE_SET_MODE,
+                SERVICE_RESET_IDLE,
+                SERVICE_REFRESH,
+                SERVICE_SET_CONFIG,
+            ):
                 hass.services.async_remove(DOMAIN, service)
 
     return unload_ok
@@ -206,16 +219,19 @@ class FrameworkPowerCoordinator(DataUpdateCoordinator):
         except Exception as err:
             raise UpdateFailed(f"Error communicating with API: {err}")
 
-    async def _async_post(self, path: str, payload: dict | None = None) -> dict:
-        """POST to a control endpoint on the daemon."""
+    async def _async_request(
+        self, method: str, path: str, payload: dict | None = None
+    ) -> dict:
+        """Send a JSON request to the daemon."""
         kwargs = {"json": payload} if payload is not None else {}
         try:
             async with asyncio.timeout(10):
                 async with aiohttp.ClientSession() as session:
-                    async with session.post(
+                    request = getattr(session, method)
+                    async with request(
                         f"{self.base_url}{path}", headers=self.headers, **kwargs
                     ) as response:
-                        if response.status != 200:
+                        if response.status not in (200, 202):
                             body = await response.text()
                             raise HomeAssistantError(
                                 f"Daemon returned {response.status} for {path}: {body}"
@@ -225,6 +241,9 @@ class FrameworkPowerCoordinator(DataUpdateCoordinator):
             raise
         except Exception as err:
             raise HomeAssistantError(f"Could not call {path}: {err}") from err
+
+    async def _async_post(self, path: str, payload: dict | None = None) -> dict:
+        return await self._async_request("post", path, payload)
 
     async def async_set_mode(self, mode: str) -> None:
         """Apply the daemon's performance/powersave tunables."""
@@ -253,6 +272,15 @@ class FrameworkPowerCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(f"Unsupported LED mode: {mode}")
         await self._async_post("/led/mode", {"mode": mode})
         await self.async_request_refresh()
+
+    async def async_update_config(self, config: dict) -> None:
+        """Persist a partial configuration update in the daemon."""
+        await self._async_request("put", "/config", config)
+        await self.async_request_refresh()
+
+    async def async_restart(self) -> None:
+        """Ask the daemon to restart gracefully."""
+        await self._async_post("/daemon/restart")
 
     async def async_reset_idle(self) -> None:
         """Reset the daemon idle timer."""

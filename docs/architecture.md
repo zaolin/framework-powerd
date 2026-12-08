@@ -22,7 +22,7 @@ services).
 | `internal/led` | RGB keyboard modes, rainbow animation and `framework_tool --rgbkbd` writes. |
 | `internal/peripherals` | USB/NVMe/fan/Wi-Fi/Ethernet power estimation. |
 | `internal/api` | HTTP control plane, JWT, rate limiting, `/healthz`. |
-| `internal/config` | JSON configuration and validation. |
+| `internal/config` | JSON configuration, validation and the writable config store/API sync. |
 | `internal/persist` | Atomic JSON file writes. |
 | `internal/sysinfo` | Static system info and dynamic `/proc/meminfo` readings. |
 | `cmd/framework-powerd` | CLI, startup order, signal handling, systemd notify. |
@@ -46,7 +46,7 @@ flowchart TD
     API -->|"/mode, /activity"| Reconciler
 
     Reconciler -->|"powerprofilesctl"| PPD["power-profiles-daemon"]
-    Reconciler -->|"ASPM / powertop / USB / audio"| Sysfs["/sys"]
+    Reconciler -->|"ASPM / USB / audio"| Sysfs["/sys"]
     Reconciler -->|"SIGSTOP / SIGCONT"| Pauser["Game process tree"]
 
     subgraph Telemetry["Telemetry and status"]
@@ -81,6 +81,7 @@ flowchart TD
     Net --> Status
     LED -->|"framework_tool --rgbkbd"| Keyboard["Keyboard LEDs"]
     LED --> Status
+    API --> ConfigStore[("config.json")]
     API --> Status
     Status --> HA["Home Assistant integration\n(GPU/NPU/Fan/LLM/NVMe sub-devices)"]
     HA -->|"select / button / services"| API
@@ -94,8 +95,9 @@ manager's own lock; they are not serialized with a reconciliation, so a manual
 
 The API exposes `/status` (including a `health` block and `tunable_mode`),
 `/healthz`, `/mode`, `/activity`, `/smartd/stats`, `/nvme/stats`, `/llm/stats`,
-`/npu/stats`, `/fan/stats`, `/network/stats` and `/led/stats`, plus
-`POST /npu/power-mode`, `POST /fan/mode` and `POST /led/mode`. The Home Assistant integration polls `/status`, creates
+`/npu/stats`, `/fan/stats`, `/network/stats`, `/led/stats` and `/config`, plus
+`POST /npu/power-mode`, `POST /fan/mode`, `POST /led/mode` and
+`POST /daemon/restart`. The Home Assistant integration polls `/status`, creates
 notifications from SMART/NVMe warnings, and can call `/mode`, `/activity`,
 `/npu/power-mode` and `/fan/mode` through its selects, button and services.
 Entities are grouped into sub-devices under the daemon device; see
@@ -110,9 +112,10 @@ Priority:
 3. Active with game or Remote Play → performance tunables, resume the game.
 4. Active desktop → default active tunables, resume the game.
 
-The APU profile trio (`powerprofilesctl` balanced, EPP `balance_performance`,
-governor `powersave`) is pinned and re-asserted; it does not flip with idle.
-Only the secondary tunables (PCIe ASPM, powertop, USB/audio latency) change.
+The ACPI platform profile (`performance` by default, configurable as `balanced`),
+EPP `balance_performance` and governor `powersave` are pinned and re-asserted;
+they do not flip with idle. Only the secondary tunables (PCIe ASPM, USB/audio
+power management) change. GPU DPM stays on `auto`.
 
 ## Monitor lifecycle
 

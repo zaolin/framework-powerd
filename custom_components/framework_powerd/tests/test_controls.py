@@ -26,6 +26,14 @@ class TestTunableModeSelect:
         entity = FrameworkPowerTunableModeSelect(mock_coordinator)
         assert entity.current_option == "performance"
 
+    def test_empty_tunable_mode_does_not_fall_back(self, mock_coordinator):
+        from custom_components.framework_powerd.select import (
+            FrameworkPowerTunableModeSelect,
+        )
+
+        mock_coordinator.data["tunable_mode"] = ""
+        assert FrameworkPowerTunableModeSelect(mock_coordinator).current_option is None
+
     def test_select_option_calls_coordinator(self, mock_coordinator):
         from custom_components.framework_powerd.select import (
             FrameworkPowerTunableModeSelect,
@@ -68,6 +76,7 @@ class TestServices:
             _async_register_services,
             SERVICE_REFRESH,
             SERVICE_RESET_IDLE,
+            SERVICE_SET_CONFIG,
             SERVICE_SET_MODE,
         )
         from custom_components.framework_powerd.const import DOMAIN
@@ -79,7 +88,12 @@ class TestServices:
         asyncio.run(_async_register_services(hass))
 
         registered = [call.args[1] for call in hass.services.async_register.call_args_list]
-        assert registered == [SERVICE_SET_MODE, SERVICE_RESET_IDLE, SERVICE_REFRESH]
+        assert registered == [
+            SERVICE_SET_MODE,
+            SERVICE_RESET_IDLE,
+            SERVICE_REFRESH,
+            SERVICE_SET_CONFIG,
+        ]
 
     def test_skips_when_already_registered(self):
         from custom_components.framework_powerd import _async_register_services
@@ -251,3 +265,47 @@ class TestLedModeSelect:
         entity = FrameworkPowerLedModeSelect(mock_coordinator)
         asyncio.run(entity.async_select_option("white"))
         mock_coordinator.async_set_led_mode.assert_awaited_once_with("white")
+
+
+class TestPlatformProfileSelect:
+    def test_options_and_current(self, mock_coordinator):
+        from custom_components.framework_powerd.select import (
+            FrameworkPowerPlatformProfileSelect,
+        )
+
+        entity = FrameworkPowerPlatformProfileSelect(mock_coordinator)
+        assert entity.options == ["performance", "balanced"]
+        assert entity.current_option == "performance"
+        assert entity.available is True
+
+    def test_select_option_persists_config(self, mock_coordinator):
+        from custom_components.framework_powerd.select import (
+            FrameworkPowerPlatformProfileSelect,
+        )
+
+        mock_coordinator.async_update_config = AsyncMock()
+        entity = FrameworkPowerPlatformProfileSelect(mock_coordinator)
+        asyncio.run(entity.async_select_option("balanced"))
+        mock_coordinator.async_update_config.assert_awaited_once_with(
+            {"power": {"platform_profile": "balanced"}}
+        )
+
+
+class TestRestartDaemonButton:
+    def test_metadata(self, mock_coordinator):
+        from custom_components.framework_powerd.button import (
+            FrameworkPowerRestartDaemonButton,
+        )
+
+        entity = FrameworkPowerRestartDaemonButton(mock_coordinator)
+        assert entity._attr_unique_id == "restart_daemon"
+        assert entity.name == "Restart Daemon"
+
+    def test_press_calls_coordinator(self, mock_coordinator):
+        from custom_components.framework_powerd.button import (
+            FrameworkPowerRestartDaemonButton,
+        )
+
+        mock_coordinator.async_restart = AsyncMock()
+        asyncio.run(FrameworkPowerRestartDaemonButton(mock_coordinator).async_press())
+        mock_coordinator.async_restart.assert_awaited_once()

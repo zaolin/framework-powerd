@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+func newTestPowerManager(t *testing.T) *PowerManager {
+	t.Helper()
+	pm := NewPowerManager()
+	pm.SetSysfsRoot(t.TempDir())
+	return pm
+}
+
 // TestValidateTools_AllPresent verifies ValidateTools returns nil when all
 // required tools are available.
 func TestValidateTools_AllPresent(t *testing.T) {
@@ -15,10 +22,10 @@ func TestValidateTools_AllPresent(t *testing.T) {
 	t.Cleanup(func() { SetCommandRunner(orig) })
 
 	SetCommandRunner(&fakeRunner{
-		available: map[string]bool{"powerprofilesctl": true, "scxctl": true, "powertop": true, "iw": true},
+		available: map[string]bool{"powerprofilesctl": true, "scxctl": true, "iw": true},
 	})
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if err := pm.ValidateTools(); err != nil {
 		t.Errorf("ValidateTools() error = %v, want nil", err)
 	}
@@ -34,7 +41,7 @@ func TestValidateTools_MissingRequired(t *testing.T) {
 		available: map[string]bool{"powerprofilesctl": false},
 	})
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	err := pm.ValidateTools()
 	if err == nil {
 		t.Fatal("ValidateTools() expected error for missing powerprofilesctl, got nil")
@@ -44,7 +51,7 @@ func TestValidateTools_MissingRequired(t *testing.T) {
 // TestSetStateAndGetStatus verifies SetState populates fields and GetStatus
 // returns them correctly, including secondsUntilIdle from the idle monitor.
 func TestSetStateAndGetStatus(t *testing.T) {
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	pm.SetState(true, false, true, 1234, true)
 
 	status := pm.GetStatus()
@@ -68,7 +75,7 @@ func TestSetStateAndGetStatus(t *testing.T) {
 // TestGetStatus_SecondsUntilIdle verifies GetStatus returns secondsUntilIdle
 // from the injected idle monitor.
 func TestGetStatus_SecondsUntilIdle(t *testing.T) {
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	pm.SetIdleMonitor(&mockIdleMonitor{remaining: 42 * time.Second})
 
 	status := pm.GetStatus()
@@ -80,7 +87,7 @@ func TestGetStatus_SecondsUntilIdle(t *testing.T) {
 // TestGetStatus_NoIdleMonitor verifies GetStatus returns 0 secondsUntilIdle
 // when no idle monitor is set.
 func TestGetStatus_NoIdleMonitor(t *testing.T) {
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	status := pm.GetStatus()
 	if status.SecondsUntilIdle != 0 {
 		t.Errorf("SecondsUntilIdle = %v, want 0 (no idle monitor)", status.SecondsUntilIdle)
@@ -93,29 +100,29 @@ func TestGetCurrentMode(t *testing.T) {
 	t.Cleanup(func() { SetCommandRunner(orig) })
 	SetCommandRunner(&fakeRunner{available: map[string]bool{"powerprofilesctl": true}})
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if got := pm.GetCurrentMode(); got != "" {
 		t.Errorf("initial mode = %q, want empty", got)
 	}
 	if err := pm.SetPerformance("test"); err != nil {
 		t.Fatalf("SetPerformance error: %v", err)
 	}
-	// The APU profile trio is pinned to balanced, so the externally reported
-	// mode is "balanced" regardless of the internal tunable gate.
-	if got := pm.GetCurrentMode(); got != "balanced" {
-		t.Errorf("mode after SetPerformance = %q, want balanced", got)
+	// The selected platform profile is reported as the external mode, independently
+	// of the internal tunable gate.
+	if got := pm.GetCurrentMode(); got != "performance" {
+		t.Errorf("mode after SetPerformance = %q, want performance", got)
 	}
 }
 
 // TestCurrentTunableState verifies CurrentTunableState exposes the internal
-// performance/powersave gate while GetCurrentMode reports the pinned balanced
+// performance/powersave gate while GetCurrentMode reports the selected platform
 // profile. Peripheral estimation depends on this distinction.
 func TestCurrentTunableState(t *testing.T) {
 	orig := CommandRunner()
 	t.Cleanup(func() { SetCommandRunner(orig) })
 	SetCommandRunner(&fakeRunner{available: map[string]bool{"powerprofilesctl": true}})
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if got := pm.CurrentTunableState(); got != "" {
 		t.Errorf("initial tunable state = %q, want empty", got)
 	}
@@ -125,8 +132,8 @@ func TestCurrentTunableState(t *testing.T) {
 	if got := pm.CurrentTunableState(); got != "performance" {
 		t.Errorf("tunable state after SetPerformance = %q, want performance", got)
 	}
-	if got := pm.GetCurrentMode(); got != "balanced" {
-		t.Errorf("reported mode = %q, want balanced", got)
+	if got := pm.GetCurrentMode(); got != "performance" {
+		t.Errorf("reported mode = %q, want performance", got)
 	}
 	if err := pm.SetPowersave("test"); err != nil {
 		t.Fatalf("SetPowersave error: %v", err)
@@ -134,13 +141,13 @@ func TestCurrentTunableState(t *testing.T) {
 	if got := pm.CurrentTunableState(); got != "powersave" {
 		t.Errorf("tunable state after SetPowersave = %q, want powersave", got)
 	}
-	if got := pm.GetCurrentMode(); got != "balanced" {
-		t.Errorf("reported mode = %q, want balanced", got)
+	if got := pm.GetCurrentMode(); got != "performance" {
+		t.Errorf("reported mode = %q, want performance", got)
 	}
 }
 
 // TestSetPerformance_HappyPath verifies SetPerformance commits the mode after
-// the primary command succeeds and pins the balanced profile via
+// the primary command succeeds and applies the selected platform profile via
 // powerprofilesctl.
 func TestSetPerformance_HappyPath(t *testing.T) {
 	orig := CommandRunner()
@@ -148,36 +155,36 @@ func TestSetPerformance_HappyPath(t *testing.T) {
 	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "scxctl": true}}
 	SetCommandRunner(runner)
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if err := pm.SetPerformance("test"); err != nil {
 		t.Fatalf("SetPerformance error: %v", err)
 	}
-	if pm.GetCurrentMode() != "balanced" {
-		t.Errorf("mode = %q, want balanced", pm.GetCurrentMode())
+	if pm.GetCurrentMode() != "performance" {
+		t.Errorf("mode = %q, want performance", pm.GetCurrentMode())
 	}
-	if !contains(runner.calls, "powerprofilesctl set balanced") {
-		t.Errorf("expected powerprofilesctl set balanced, calls: %v", runner.calls)
+	if !contains(runner.calls, "powerprofilesctl set performance") {
+		t.Errorf("expected powerprofilesctl set performance, calls: %v", runner.calls)
 	}
 }
 
 // TestSetPowersave_HappyPath verifies SetPowersave commits the mode after
-// the primary command succeeds and pins the balanced profile via
+// the primary command succeeds and applies the selected platform profile via
 // powerprofilesctl.
 func TestSetPowersave_HappyPath(t *testing.T) {
 	orig := CommandRunner()
 	t.Cleanup(func() { SetCommandRunner(orig) })
-	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "powertop": true, "iw": true}}
+	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "iw": true}}
 	SetCommandRunner(runner)
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if err := pm.SetPowersave("test"); err != nil {
 		t.Fatalf("SetPowersave error: %v", err)
 	}
-	if pm.GetCurrentMode() != "balanced" {
-		t.Errorf("mode = %q, want balanced", pm.GetCurrentMode())
+	if pm.GetCurrentMode() != "performance" {
+		t.Errorf("mode = %q, want performance", pm.GetCurrentMode())
 	}
-	if !contains(runner.calls, "powerprofilesctl set balanced") {
-		t.Errorf("expected powerprofilesctl set balanced, calls: %v", runner.calls)
+	if !contains(runner.calls, "powerprofilesctl set performance") {
+		t.Errorf("expected powerprofilesctl set performance, calls: %v", runner.calls)
 	}
 }
 
@@ -189,7 +196,7 @@ func TestSetPowersave_NoSchedulerSwitch(t *testing.T) {
 	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "scxctl": true}}
 	SetCommandRunner(runner)
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if err := pm.SetPowersave("test"); err != nil {
 		t.Fatalf("SetPowersave error: %v", err)
 	}
@@ -208,7 +215,7 @@ func TestSetPerformance_PinsSchedulerGaming(t *testing.T) {
 	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "scxctl": true}}
 	SetCommandRunner(runner)
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if err := pm.SetPerformance("test"); err != nil {
 		t.Fatalf("SetPerformance error: %v", err)
 	}
@@ -225,7 +232,7 @@ func TestSetDefaultActive_PinsScheduler(t *testing.T) {
 	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "scxctl": true}}
 	SetCommandRunner(runner)
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	if err := pm.SetDefaultActive(); err != nil {
 		t.Fatalf("SetDefaultActive error: %v", err)
 	}
@@ -243,7 +250,7 @@ func TestSetPerformance_AlreadyInMode(t *testing.T) {
 	callCount := 0
 	SetCommandRunner(&countingRunner{available: map[string]bool{"powerprofilesctl": true}, calls: &callCount})
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	_ = pm.SetPerformance("first")
 	callCount = 0 // reset after setup
 	_ = pm.SetPerformance("second")
@@ -255,7 +262,7 @@ func TestSetPerformance_AlreadyInMode(t *testing.T) {
 // TestTriggerActivity verifies TriggerActivity calls ResetActivity on the
 // idle monitor.
 func TestTriggerActivity(t *testing.T) {
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	mock := &mockIdleMonitor{}
 	pm.SetIdleMonitor(mock)
 
@@ -269,7 +276,7 @@ func TestTriggerActivity(t *testing.T) {
 // TestTriggerActivity_NoIdleMonitor verifies TriggerActivity does not panic
 // when no idle monitor is set.
 func TestTriggerActivity_NoIdleMonitor(t *testing.T) {
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	pm.TriggerActivity() // should not panic
 }
 
@@ -358,25 +365,25 @@ func TestGetNetworkDeviceStatusFromDir_Empty(t *testing.T) {
 	}
 }
 
-// TestGetStatus_ModeReporting verifies that GetStatus reports the pinned APU
-// profile ("balanced") and exposes the internal tunable gate separately.
+// TestGetStatus_ModeReporting verifies that GetStatus reports the selected platform
+// profile ("performance") and exposes the internal tunable gate separately.
 func TestGetStatus_ModeReporting(t *testing.T) {
 	orig := CommandRunner()
 	t.Cleanup(func() { SetCommandRunner(orig) })
 	SetCommandRunner(&fakeRunner{available: map[string]bool{"powerprofilesctl": true}})
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	status := pm.GetStatus()
-	if status.Mode != "balanced" || status.TunableMode != "" {
-		t.Errorf("initial mode = %q/%q, want balanced/empty", status.Mode, status.TunableMode)
+	if status.Mode != "performance" || status.TunableMode != "" {
+		t.Errorf("initial mode = %q/%q, want performance/empty", status.Mode, status.TunableMode)
 	}
 
 	if err := pm.SetPerformance("test"); err != nil {
 		t.Fatalf("SetPerformance: %v", err)
 	}
 	status = pm.GetStatus()
-	if status.Mode != "balanced" {
-		t.Errorf("mode = %q, want balanced", status.Mode)
+	if status.Mode != "performance" {
+		t.Errorf("mode = %q, want performance", status.Mode)
 	}
 	if status.TunableMode != "performance" {
 		t.Errorf("tunable_mode = %q, want performance", status.TunableMode)
@@ -386,8 +393,8 @@ func TestGetStatus_ModeReporting(t *testing.T) {
 		t.Fatalf("SetPowersave: %v", err)
 	}
 	status = pm.GetStatus()
-	if status.Mode != "balanced" {
-		t.Errorf("mode = %q, want balanced", status.Mode)
+	if status.Mode != "performance" {
+		t.Errorf("mode = %q, want performance", status.Mode)
 	}
 	if status.TunableMode != "powersave" {
 		t.Errorf("tunable_mode = %q, want powersave", status.TunableMode)
@@ -429,7 +436,7 @@ func TestDisableNetworkPowerSaveUsesCommandRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pm := NewPowerManager()
+	pm := newTestPowerManager(t)
 	pm.disableNetworkPowerSave(root)
 
 	if !contains(runner.calls, "iw dev wlan0 set power_save off") {
@@ -441,5 +448,203 @@ func TestDisableNetworkPowerSaveUsesCommandRunner(t *testing.T) {
 	}
 	if string(data) != "on" {
 		t.Errorf("power/control = %q, want on", data)
+	}
+}
+
+func writeSysfsFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readSysfsFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func setupPowerSysfs(t *testing.T, pm *PowerManager) {
+	t.Helper()
+	writeSysfsFile(t, pm.sysfsPath("bus/usb/devices/1-1/power/control"), "on")
+	writeSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save"), "0")
+	writeSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save_controller"), "N")
+	writeSysfsFile(t, pm.sysfsPath("module/pcie_aspm/parameters/policy"), "default")
+	writeSysfsFile(t, pm.sysfsPath("devices/system/cpu/cpu0/cpufreq/energy_performance_preference"), "powersave")
+	writeSysfsFile(t, pm.sysfsPath("devices/system/cpu/cpu0/cpufreq/scaling_governor"), "performance")
+}
+
+func TestPlatformProfileDefaultsToPerformance(t *testing.T) {
+	pm := newTestPowerManager(t)
+	if got := pm.GetPlatformProfile(); got != "performance" {
+		t.Errorf("platform profile = %q, want performance", got)
+	}
+	if got := pm.GetStatus().Mode; got != "performance" {
+		t.Errorf("status mode = %q, want performance", got)
+	}
+}
+
+func TestPlatformProfileOverride(t *testing.T) {
+	orig := CommandRunner()
+	t.Cleanup(func() { SetCommandRunner(orig) })
+	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true}}
+	SetCommandRunner(runner)
+
+	pm := newTestPowerManager(t)
+	pm.SetPlatformProfile("balanced")
+	if err := pm.SetPerformance("test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := pm.GetCurrentMode(); got != "balanced" {
+		t.Errorf("mode = %q, want balanced", got)
+	}
+	if !contains(runner.calls, "powerprofilesctl set balanced") {
+		t.Errorf("expected balanced platform profile, calls: %v", runner.calls)
+	}
+}
+
+func TestSetPowersaveReplacesPowertop(t *testing.T) {
+	orig := CommandRunner()
+	t.Cleanup(func() { SetCommandRunner(orig) })
+	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true, "iw": true}}
+	SetCommandRunner(runner)
+
+	pm := newTestPowerManager(t)
+	setupPowerSysfs(t, pm)
+	writeSysfsFile(t, pm.sysfsPath("bus/usb/devices/2-1/power/control"), "on")
+	// A USB-attached NIC must be put back to "on" after the global USB auto
+	// pass. The device symlink mirrors sysfs class/net layout.
+	nic := pm.sysfsPath("class/net/eth0")
+	if err := os.MkdirAll(nic, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pm.sysfsPath("bus/usb/devices/1-1"), filepath.Join(nic, "device")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.SetPowersave("test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readSysfsFile(t, pm.sysfsPath("bus/usb/devices/1-1/power/control")); got != "on" {
+		t.Errorf("USB NIC power/control = %q, want on", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("bus/usb/devices/2-1/power/control")); got != "auto" {
+		t.Errorf("ordinary USB power/control = %q, want auto", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save")); got != "1" {
+		t.Errorf("audio power_save = %q, want 1", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save_controller")); got != "Y" {
+		t.Errorf("audio power_save_controller = %q, want Y", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("module/pcie_aspm/parameters/policy")); got != "powersupersave" {
+		t.Errorf("ASPM = %q, want powersupersave", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("devices/system/cpu/cpu0/cpufreq/energy_performance_preference")); got != "balance_performance" {
+		t.Errorf("EPP = %q, want balance_performance", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("devices/system/cpu/cpu0/cpufreq/scaling_governor")); got != "powersave" {
+		t.Errorf("governor = %q, want powersave", got)
+	}
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "powertop") {
+			t.Errorf("powertop must not be called: %v", runner.calls)
+		}
+	}
+}
+
+func TestSetPerformanceRestoresUSBAndAudio(t *testing.T) {
+	orig := CommandRunner()
+	t.Cleanup(func() { SetCommandRunner(orig) })
+	runner := &fakeRunner{available: map[string]bool{"powerprofilesctl": true}}
+	SetCommandRunner(runner)
+
+	pm := newTestPowerManager(t)
+	setupPowerSysfs(t, pm)
+	writeSysfsFile(t, pm.sysfsPath("bus/usb/devices/1-1/power/control"), "auto")
+	writeSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save"), "1")
+	writeSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save_controller"), "Y")
+	if err := pm.SetPerformance("test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readSysfsFile(t, pm.sysfsPath("bus/usb/devices/1-1/power/control")); got != "on" {
+		t.Errorf("USB power/control = %q, want on", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save")); got != "0" {
+		t.Errorf("audio power_save = %q, want 0", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("module/snd_hda_intel/parameters/power_save_controller")); got != "N" {
+		t.Errorf("audio power_save_controller = %q, want N", got)
+	}
+	if got := readSysfsFile(t, pm.sysfsPath("module/pcie_aspm/parameters/policy")); got != "performance" {
+		t.Errorf("ASPM = %q, want performance", got)
+	}
+}
+
+type orderingRunner struct {
+	onPowerProfiles func()
+}
+
+func (r *orderingRunner) Run(name string, args ...string) error {
+	if name == "powerprofilesctl" && r.onPowerProfiles != nil {
+		r.onPowerProfiles()
+	}
+	return nil
+}
+
+func (r *orderingRunner) LookPath(name string) bool { return name == "powerprofilesctl" }
+
+func TestPlatformProfileIsAppliedBeforeEPP(t *testing.T) {
+	orig := CommandRunner()
+	t.Cleanup(func() { SetCommandRunner(orig) })
+
+	pm := newTestPowerManager(t)
+	epp := pm.sysfsPath("devices/system/cpu/cpu0/cpufreq/energy_performance_preference")
+	writeSysfsFile(t, epp, "powersave")
+	SetCommandRunner(&orderingRunner{onPowerProfiles: func() {
+		if got := readSysfsFile(t, epp); got != "powersave" {
+			t.Errorf("EPP changed before powerprofilesctl: %q", got)
+		}
+	}})
+
+	if err := pm.SetPerformance("test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSysfsFile(t, epp); got != "balance_performance" {
+		t.Errorf("EPP = %q, want balance_performance", got)
+	}
+}
+
+func TestSetPowersaveSurvivesUSBFailure(t *testing.T) {
+	orig := CommandRunner()
+	t.Cleanup(func() { SetCommandRunner(orig) })
+	SetCommandRunner(&fakeRunner{available: map[string]bool{"powerprofilesctl": true}})
+
+	pm := newTestPowerManager(t)
+	setupPowerSysfs(t, pm)
+	for _, path := range []string{
+		pm.sysfsPath("bus/usb/devices/1-1/power/control"),
+		pm.sysfsPath("module/snd_hda_intel/parameters/power_save"),
+	} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := pm.SetPowersave("test"); err != nil {
+		t.Fatalf("a failed sysfs write must not fail the mode switch: %v", err)
+	}
+	if got := pm.CurrentTunableState(); got != "powersave" {
+		t.Errorf("tunable mode = %q, want powersave", got)
 	}
 }

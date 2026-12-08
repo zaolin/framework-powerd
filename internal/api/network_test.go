@@ -15,7 +15,7 @@ import (
 func TestHandleNetworkStats(t *testing.T) {
 	monitor := netaudit.NewMonitor(config.NetworkAuditConfig{Enabled: true})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, monitor, nil,
 	)
 
@@ -40,7 +40,7 @@ func TestHandleNetworkStats(t *testing.T) {
 
 func TestHandleNetworkStatsDisabled(t *testing.T) {
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, nil, nil,
 	)
 
@@ -55,7 +55,7 @@ func TestHandleNetworkStatsDisabled(t *testing.T) {
 func TestHandleStatusIncludesNetwork(t *testing.T) {
 	monitor := netaudit.NewMonitor(config.NetworkAuditConfig{Enabled: true})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, monitor, nil,
 	)
 
@@ -82,7 +82,7 @@ func TestHandleStatusIncludesNetwork(t *testing.T) {
 func TestHealthIncludesNetworkMonitor(t *testing.T) {
 	monitor := netaudit.NewMonitor(config.NetworkAuditConfig{Enabled: true})
 	server := NewServer(
-		power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
+		testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil,
 		sysinfo.SystemInfo{}, monitor, nil,
 	)
 

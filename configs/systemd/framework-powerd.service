@@ -40,6 +40,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=full
+# The configuration API writes /etc/framework-powerd/config.json atomically.
+ReadWritePaths=-/etc/framework-powerd
 ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

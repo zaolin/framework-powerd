@@ -43,6 +43,12 @@ with `make token`.
   process, systemd unit and container names, but only reads procfs, cgroups,
   local runtime metadata and local firewall rules. No active network scan or
   connection capture is performed, and the inventory is not persisted.
+- `GET/PUT /config` are authenticated. `server.jwt_secret` is never returned and
+  cannot be changed through the API. `server.address` and `server.port` are
+  read-only through this API. The config file is written atomically with mode
+  `0600`.
+- `POST /daemon/restart` is authenticated and rate limited. It only performs a
+  graceful process restart; systemd starts the service again.
 - All other endpoints require auth.
 
 ## `--disable-auth`
@@ -52,8 +58,9 @@ leaves the control plane open. Only use it with `server.address=localhost`.
 
 ## Rate limiting
 
-`POST /mode`, `POST /activity`, `POST /npu/power-mode`, `POST /fan/mode` and
-`POST /led/mode` are limited to 1 request/second with a burst of 5 per client IP. The limiter keys on
+`POST /mode`, `POST /activity`, `POST /npu/power-mode`, `POST /fan/mode`,
+`POST /led/mode`, `PUT /config` and `POST /daemon/restart` are limited to
+1 request/second with a burst of 5 per client IP. The limiter keys on
 the IP, not the TCP source port, so opening new connections does not bypass it.
 Idle buckets are pruned.
 
@@ -66,7 +73,8 @@ The shipped unit uses:
 - `NoNewPrivileges=yes`
 - `PrivateTmp=yes`
 - `ProtectHome=yes`
-- `ProtectSystem=full`
+- `ProtectSystem=full` with `ReadWritePaths=-/etc/framework-powerd`, because
+  the configuration API must update the config file atomically
 - `ProtectKernelModules=yes`
 - `ProtectKernelLogs=yes`
 - `ProtectControlGroups=yes`
@@ -86,7 +94,9 @@ restart it.
 - `alerts.json` contains SMART/NVMe alert history and device names.
 - None of these files contain credentials.
 - The JWT secret lives in the config file or environment. Restrict permissions
-  on the config file (`chmod 600` if it contains a secret).
+  on the config file (`chmod 600` if it contains a secret). The configuration
+  API never returns the secret and cannot change it. CLI/environment overrides
+  are runtime-only and are not copied into the file by a config update.
 - Home Assistant diagnostics redact `token`, `jwt_secret`, `password`, `secret`
   and `authorization` fields.
 

@@ -2,6 +2,7 @@
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, FAN_MODES, LED_MODES, NPU_POWER_MODES
@@ -23,6 +24,7 @@ async def async_setup_entry(
             FrameworkPowerNpuPowerModeSelect(coordinator),
             FrameworkPowerFanModeSelect(coordinator),
             FrameworkPowerLedModeSelect(coordinator),
+            FrameworkPowerPlatformProfileSelect(coordinator),
         ]
     )
 
@@ -38,11 +40,11 @@ class FrameworkPowerTunableModeSelect(FrameworkEntity, SelectEntity):
     @property
     def current_option(self):
         data = self.coordinator.data or {}
-        mode = data.get("tunable_mode")
-        if mode not in self._attr_options:
-            legacy = data.get("mode")
-            mode = legacy if legacy in self._attr_options else None
-        return mode
+        if "tunable_mode" in data:
+            mode = data.get("tunable_mode")
+            return mode if mode in self._attr_options else None
+        legacy = data.get("mode")
+        return legacy if legacy in self._attr_options else None
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_set_mode(option)
@@ -138,3 +140,31 @@ class FrameworkPowerLedModeSelect(FrameworkEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_set_led_mode(option)
+
+
+class FrameworkPowerPlatformProfileSelect(FrameworkEntity, SelectEntity):
+    """Select the persisted ACPI platform profile."""
+
+    _attr_name = "Platform Profile"
+    _attr_unique_id = "platform_profile_select"
+    _attr_options = ["performance", "balanced"]
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:speedometer"
+
+    @property
+    def _config(self):
+        return (self.coordinator.data or {}).get("config") or {}
+
+    @property
+    def available(self):
+        return self.coordinator.last_update_success and bool(self._config)
+
+    @property
+    def current_option(self):
+        profile = (self._config.get("power") or {}).get("platform_profile")
+        return profile if profile in self._attr_options else None
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_update_config(
+            {"power": {"platform_profile": option}}
+        )

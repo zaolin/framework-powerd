@@ -48,11 +48,15 @@ name on its device; the full name is `<Device> <Entity>`.
 
 | Entity | Type | Source |
 |---|---|---|
-| Power Mode | sensor | `mode` (always `balanced`) |
+| Power Mode | sensor | `mode` (selected platform profile, default `performance`) |
 | Tunable Mode | sensor (diagnostic) | `tunable_mode` (`performance`/`powersave`) |
 | Power Tunable Mode | select | sets `performance`/`powersave` via `/mode` |
 | Reset Idle Timer | button | calls `/activity` |
 | Daemon Health | sensor (diagnostic) | `health` block from `/status` |
+| Configuration | sensor (diagnostic) | sanitized `config` block; all options as attributes |
+| Platform Profile | select (config) | `power.platform_profile` via `PUT /config` |
+| Idle Timeout | number (config) | `server.idle_timeout`, seconds |
+| Restart Daemon | button (config) | `POST /daemon/restart` |
 | System Idle | binary sensor | `is_idle` |
 | Remote Play Active | binary sensor | `is_remote_play` |
 | Game Running | binary sensor | `is_game_running` |
@@ -282,6 +286,48 @@ missing (for example `nvme`/`smartctl` not installed or no access to
 `/dev/nvme*`). The Storage Health `issues` attribute lists the source, device,
 severity and message.
 
+## Configuration and sync
+
+The daemon is the source of truth. `/status.config` mirrors the sanitized
+file-backed configuration, and configuration entities write back through
+`PUT /config`. The file is updated atomically before the next refresh.
+
+Configuration entities use the **Configuration** category and are grouped by
+component device where possible:
+
+| Device | Configuration entities |
+|---|---|
+| Framework Power Daemon | Platform Profile, Idle Timeout, Persist Metrics |
+| GPU | Monitoring, Poll Interval |
+| NPU | Monitoring, Poll Interval |
+| Fan | Control, Start/Full Temperature, Hysteresis |
+| LED | Frame Interval (Mode remains the live control) |
+| Network | Monitoring, Poll Interval |
+| Storage | NVMe Polling, Poll Interval, Warning/Critical Temperature |
+| SMART | Monitoring |
+| LLM | Accounting |
+
+Each configuration entity exposes the daemon's current pending
+`restart_required` flag. The flag stays set across later hot-reload changes
+until a restart. The **Restart Daemon** button requests a graceful restart; it
+does not save configuration itself. Fan and LED mode controls persist their
+selection as well.
+
+For options without a dedicated control, use the `framework_powerd.set_config`
+service with a partial configuration object. The complete sanitized
+configuration is available in the Configuration sensor attributes and in
+`GET /config`.
+
+```yaml
+type: entities
+title: Daemon configuration
+entities:
+  - select.framework_power_daemon_platform_profile
+  - number.framework_power_daemon_idle_timeout
+  - sensor.framework_power_daemon_configuration
+  - button.framework_power_daemon_restart_daemon
+```
+
 ## Services
 
 | Service | Fields | Action |
@@ -289,6 +335,7 @@ severity and message.
 | `framework_powerd.set_mode` | `mode`: `performance`/`powersave` | Calls `/mode` |
 | `framework_powerd.reset_idle` | — | Calls `/activity` |
 | `framework_powerd.refresh` | — | Polls the daemon immediately |
+| `framework_powerd.set_config` | `config`: partial configuration object | Calls `PUT /config` and refreshes |
 
 These can be used in automations, scripts and dashboards. The select and button
 entities call the same coordinator methods.

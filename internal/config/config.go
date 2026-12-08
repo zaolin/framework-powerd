@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -27,6 +28,7 @@ const DefaultLLMStateFile = "/var/lib/framework-powerd/llm.json"
 // Config represents the daemon configuration
 type Config struct {
 	Server       ServerConfig       `json:"server"`
+	Power        PowerConfig        `json:"power"`
 	Smartd       SmartdConfig       `json:"smartd"`
 	NVMe         NVMeConfig         `json:"nvme"`
 	GPU          GPUConfig          `json:"gpu"`
@@ -38,6 +40,127 @@ type Config struct {
 	LLM          LLMConfig          `json:"llm"`
 	Pricing      PricingConfig      `json:"pricing"`
 	NetworkAudit NetworkAuditConfig `json:"network_audit"`
+}
+
+// Validate checks every configuration section and conditional rule.
+func (c *Config) Validate() error {
+	if err := c.Server.Validate(); err != nil {
+		return err
+	}
+	if err := c.Power.Validate(); err != nil {
+		return err
+	}
+	if err := c.Metrics.Validate(); err != nil {
+		return err
+	}
+	if err := c.Smartd.Validate(); err != nil {
+		return err
+	}
+	if err := c.NVMe.Validate(); err != nil {
+		return err
+	}
+	if err := c.LLM.Validate(); err != nil {
+		return err
+	}
+	if c.LLM.Enabled {
+		if err := c.Pricing.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := c.NPU.Validate(); err != nil {
+		return err
+	}
+	if err := c.Fan.Validate(); err != nil {
+		return err
+	}
+	if err := c.NetworkAudit.Validate(); err != nil {
+		return err
+	}
+	if err := c.LED.Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Clone returns an independent deep copy.
+func (c *Config) Clone() Config {
+	data, _ := json.Marshal(c)
+	var clone Config
+	_ = json.Unmarshal(data, &clone)
+	return clone
+}
+
+// Sanitized returns a copy without credentials.
+func (c *Config) Sanitized() Config {
+	clone := c.Clone()
+	clone.Server.JWTSecret = ""
+	return clone
+}
+
+// RestartRequired reports whether a change touches a setting that cannot be
+// applied live. Platform profile and fan/LED modes are hot-applied.
+func (c *Config) RestartRequired(old Config) bool {
+	a := c.Clone()
+	b := old.Clone()
+	a.Power.PlatformProfile, b.Power.PlatformProfile = "", ""
+	a.Fan.Mode, b.Fan.Mode = "", ""
+	a.LED.Mode, b.LED.Mode = "", ""
+	return !reflect.DeepEqual(a, b)
+}
+
+// ResolvePath returns the path the daemon should write configuration to.
+// Explicit paths win; otherwise the first existing default is used, falling
+// back to the system config path.
+func ResolvePath(explicit string) string {
+	if explicit != "" {
+		path := explicit
+		if abs, err := filepath.Abs(explicit); err == nil {
+			path = abs
+		}
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return path
+	}
+	candidates := []string{"/etc/framework-powerd/config.json"}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".config", "framework-powerd", "config.json"))
+	}
+	for _, path := range candidates {
+		if _, err := os.Stat(path); err == nil {
+			if resolved, err := filepath.EvalSymlinks(path); err == nil {
+				return resolved
+			}
+			return path
+		}
+	}
+	if os.Geteuid() != 0 && len(candidates) > 1 {
+		return candidates[1]
+	}
+	return candidates[0]
+}
+
+// PowerConfig controls the ACPI platform profile.
+type PowerConfig struct {
+	PlatformProfile string `json:"platform_profile"`
+}
+
+// GetPlatformProfile returns the selected platform profile.
+func (p *PowerConfig) GetPlatformProfile() string {
+	if p.PlatformProfile == "" {
+		return "performance"
+	}
+	return p.PlatformProfile
+}
+
+// Validate checks the platform profile.
+func (p *PowerConfig) Validate() error {
+	switch p.PlatformProfile {
+	case "", "balanced", "performance":
+		return nil
+	default:
+		return fmt.Errorf("power.platform_profile must be balanced or performance, got %q", p.PlatformProfile)
+	}
 }
 
 // ServerConfig contains server settings
@@ -566,6 +689,9 @@ func DefaultConfig() *Config {
 			Address:     "localhost",
 			Port:        8080,
 			IdleTimeout: "5m",
+		},
+		Power: PowerConfig{
+			PlatformProfile: "performance",
 		},
 		Smartd: SmartdConfig{
 			Enabled:        false,

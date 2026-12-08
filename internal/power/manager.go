@@ -14,9 +14,11 @@ import (
 
 // PowerManager handles power profile switching
 type PowerManager struct {
-	mu          sync.RWMutex
-	currentMode string
-	Debug       bool
+	mu              sync.RWMutex
+	currentMode     string
+	platformProfile string
+	sysfsRoot       string
+	Debug           bool
 
 	// State Tracking
 	isIdle        bool
@@ -34,7 +36,30 @@ type PowerManager struct {
 
 // NewPowerManager creates a new PowerManager
 func NewPowerManager() *PowerManager {
-	return &PowerManager{}
+	return &PowerManager{platformProfile: "performance"}
+}
+
+// SetPlatformProfile selects the ACPI platform profile written by
+// powerprofilesctl. The caller validates the value first.
+func (pm *PowerManager) SetPlatformProfile(profile string) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	pm.platformProfile = profile
+}
+
+// SetSysfsRoot overrides /sys for tests.
+func (pm *PowerManager) SetSysfsRoot(root string) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	pm.sysfsRoot = root
+}
+
+func (pm *PowerManager) sysfsPath(relative string) string {
+	root := pm.sysfsRoot
+	if root == "" {
+		root = "/sys"
+	}
+	return filepath.Join(root, relative)
 }
 
 // SetIdleMonitor registers the idle monitor for status reporting
@@ -50,7 +75,7 @@ func (pm *PowerManager) SetIdleMonitor(im interface {
 // ValidateTools checks if required external tools are available
 func (pm *PowerManager) ValidateTools() error {
 	required := []string{"powerprofilesctl"}
-	optional := []string{"scxctl", "powertop", "iw"}
+	optional := []string{"scxctl", "iw"}
 
 	var missing []string
 	for _, tool := range required {
@@ -111,12 +136,10 @@ func (pm *PowerManager) GetStatus() Status {
 		secondsUntilIdle = pm.idleMonitor.GetTimeUntilIdle().Seconds()
 	}
 
-	// The externally reported mode is the pinned APU profile. Keep the
-	// internal performance/powersave gate in TunableMode so callers can see
-	// which secondary tunables are active without confusing it with the APU
-	// profile.
+	// The externally reported mode is the selected ACPI platform profile.
+	// Keep the internal performance/powersave gate in TunableMode separate.
 	return Status{
-		Mode:             "balanced",
+		Mode:             pm.platformProfile,
 		TunableMode:      pm.currentMode,
 		IsIdle:           pm.isIdle,
 		IsRemotePlay:     pm.isRemotePlay,
@@ -129,7 +152,7 @@ func (pm *PowerManager) GetStatus() Status {
 }
 
 func (pm *PowerManager) getNetworkDeviceStatus() []NetworkDeviceStatus {
-	return getNetworkDeviceStatusFromDir("/sys/class/net")
+	return getNetworkDeviceStatusFromDir(pm.sysfsPath("class/net"))
 }
 
 // getNetworkDeviceStatusFromDir scans a directory of network interfaces and
@@ -166,11 +189,11 @@ func getNetworkDeviceStatusFromDir(netDir string) []NetworkDeviceStatus {
 
 // setScalingGovernor writes the CPUfreq scaling governor on all online CPUs.
 // Best-effort: logs write errors but does not fail the caller.
-func setScalingGovernor(governor string) {
-	if _, err := os.Stat("/sys/devices/system/cpu/cpu0/cpufreq"); os.IsNotExist(err) {
+func setScalingGovernor(cpuRoot, governor string) {
+	if _, err := os.Stat(filepath.Join(cpuRoot, "cpu0", "cpufreq")); os.IsNotExist(err) {
 		return
 	}
-	matches, _ := filepath.Glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor")
+	matches, _ := filepath.Glob(filepath.Join(cpuRoot, "cpu*", "cpufreq", "scaling_governor"))
 	for _, path := range matches {
 		if err := os.WriteFile(path, []byte(governor), 0644); err != nil {
 			log.Printf("  -> Failed to set scaling governor %s: %v\n", filepath.Base(path), err)
@@ -178,18 +201,24 @@ func setScalingGovernor(governor string) {
 	}
 }
 
-// applyBalancedProfile pins the APU profile trio (platform profile, EPP and
-// scaling governor) to the balanced defaults. The powerprofilesctl call is the
-// primary, authoritative step: on failure the mode switch is aborted. The sysfs
-// writes below are best-effort and re-assert the same values every time, so the
-// kernel never ends up fighting power-profiles-daemon over the EPP.
-func (pm *PowerManager) applyBalancedProfile() error {
-	if err := runCommand("powerprofilesctl", "set", "balanced"); err != nil {
-		return fmt.Errorf("set balanced power profile: %w", err)
+// applyPlatformProfile selects the ACPI platform profile through PPD, then
+// re-asserts the CPU EPP and governor. powerprofilesctl may alter EPP on some
+// PPD versions, and the platform profile only changes the power ceiling; GPU
+// DPM is deliberately left on auto.
+func (pm *PowerManager) applyPlatformProfile() error {
+	profile := pm.GetPlatformProfile()
+	if err := runCommand("powerprofilesctl", "set", profile); err != nil {
+		return fmt.Errorf("set %s platform profile: %w", profile, err)
 	}
-	setCPUPref("balance_performance")
-	setScalingGovernor("powersave")
+	setCPUPref(pm.sysfsPath("devices/system/cpu"), "balance_performance")
+	setScalingGovernor(pm.sysfsPath("devices/system/cpu"), "powersave")
 	return nil
+}
+
+// ApplyPlatformProfile applies the current platform profile through PPD and
+// re-asserts EPP and governor. Used by the configuration API.
+func (pm *PowerManager) ApplyPlatformProfile() error {
+	return pm.applyPlatformProfile()
 }
 
 // pinScheduler switches scx_lavd to gaming mode. The daemon pins it once
@@ -209,9 +238,9 @@ func (pm *PowerManager) SetDefaultActive() error {
 	return pm.SetPerformance("Active Usage")
 }
 
-// SetPerformance applies the active-usage tunables. The APU profile trio is
-// pinned to balanced regardless of mode — only the secondary tunables
-// (scheduler aside) actually flip with idle/active transitions.
+// SetPerformance applies the active-usage tunables. The selected platform
+// profile is applied on every transition; only the secondary tunables
+// (scheduler aside) flip with idle/active transitions.
 func (pm *PowerManager) SetPerformance(reason string) error {
 	pm.mu.Lock()
 	if pm.currentMode == "performance" {
@@ -223,8 +252,8 @@ func (pm *PowerManager) SetPerformance(reason string) error {
 
 	log.Printf("[MODE SET] Switching to Performance Mode (%s)\n", reason)
 
-	// 1. Pin APU profile trio -> balanced (primary; its error is authoritative)
-	if err := pm.applyBalancedProfile(); err != nil {
+	// 1. Apply the configured platform profile (primary; its error is authoritative)
+	if err := pm.applyPlatformProfile(); err != nil {
 		log.Printf("Error setting power profile: %v\n", err)
 		return err
 	}
@@ -239,7 +268,7 @@ func (pm *PowerManager) SetPerformance(reason string) error {
 	pinScheduler()
 
 	// 3. PCIe ASPM -> Aggressive
-	setASPM("performance")
+	setASPM(pm.sysfsPath("module/pcie_aspm/parameters/policy"), "performance")
 
 	// 4. Disable Latency (Reverting USB & Audio Latency)
 	pm.disableLatency()
@@ -247,9 +276,10 @@ func (pm *PowerManager) SetPerformance(reason string) error {
 	return nil
 }
 
-// SetPowersave applies the idle tunables. The APU profile trio stays pinned to
-// balanced — idle power savings come from ASPM, powertop and network tuning,
-// while the balanced EPP/governor keep inference wake-up latency low.
+// SetPowersave applies the idle tunables. The selected platform profile stays
+// pinned; idle savings come from ASPM, explicit USB/audio power management and
+// network tuning, while the balanced EPP/governor keep inference wake-up
+// latency low.
 func (pm *PowerManager) SetPowersave(reason string) error {
 	pm.mu.Lock()
 	if pm.currentMode == "powersave" {
@@ -261,8 +291,8 @@ func (pm *PowerManager) SetPowersave(reason string) error {
 
 	log.Printf("[MODE SET] Switching to Power Saver (%s)\n", reason)
 
-	// 1. Pin APU profile trio -> balanced (primary; its error is authoritative)
-	if err := pm.applyBalancedProfile(); err != nil {
+	// 1. Apply the configured platform profile (primary; its error is authoritative)
+	if err := pm.applyPlatformProfile(); err != nil {
 		log.Printf("Error setting power profile: %v\n", err)
 		return err
 	}
@@ -274,47 +304,58 @@ func (pm *PowerManager) SetPowersave(reason string) error {
 
 	// Best-effort tuning steps below.
 	// 2. PCIe ASPM -> Max Savings
-	setASPM("powersupersave")
+	setASPM(pm.sysfsPath("module/pcie_aspm/parameters/policy"), "powersupersave")
 
-	// 3. Powertop -> Max Savings
-	pm.enablePowertopTune()
+	// 3. Explicit USB/audio power savings replace powertop --auto-tune
+	pm.enablePowerSavings()
 
 	// 4. Exclude Network Devices (Stability)
-	pm.disableNetworkPowerSave("/sys/class/net")
+	pm.disableNetworkPowerSave(pm.sysfsPath("class/net"))
 
 	return nil
 }
 
-// GetCurrentMode returns the currently active mode. The APU profile trio is
-// pinned to balanced, so the externally reported mode is always "balanced";
-// the internal mode only gates the secondary tunables.
+// GetCurrentMode returns the selected platform profile once a mode has been
+// committed. The internal performance/powersave gate is separate.
 func (pm *PowerManager) GetCurrentMode() string {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	if pm.currentMode == "" {
 		return ""
 	}
-	return "balanced"
+	if pm.platformProfile == "" {
+		return "performance"
+	}
+	return pm.platformProfile
+}
+
+// GetPlatformProfile returns the selected ACPI platform profile.
+func (pm *PowerManager) GetPlatformProfile() string {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	if pm.platformProfile == "" {
+		return "performance"
+	}
+	return pm.platformProfile
 }
 
 // CurrentTunableState returns the internal tunable gate ("performance" or
 // "powersave"). Consumers that need the active/idle distinction — such as the
 // peripheral power estimator — must use this instead of GetCurrentMode, which
-// always reports the pinned "balanced" profile.
+// reports the selected ACPI platform profile.
 func (pm *PowerManager) CurrentTunableState() string {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	return pm.currentMode
 }
 
-// enablePowertopTune runs powertop --auto-tune
-func (pm *PowerManager) enablePowertopTune() {
-	log.Println("  -> Applying Powertop Auto-Tune...")
-	if commandExists("powertop") {
-		if err := runCommand("powertop", "--auto-tune"); err != nil {
-			log.Printf("Error running powertop: %v\n", err)
-		}
-	}
+// enablePowerSavings applies the daemon's explicit idle tunables. It replaces
+// powertop --auto-tune; it does not blindly change PCI runtime PM for every
+// device.
+func (pm *PowerManager) enablePowerSavings() {
+	log.Println("  -> Applying USB & Audio power savings...")
+	pm.setUSBPowerControl("auto")
+	pm.setAudioPowerSave(true)
 }
 
 // disableNetworkPowerSave forces 'on' for network devices to prevent connection drops (e.g. mt7925).
@@ -349,25 +390,38 @@ func (pm *PowerManager) disableNetworkPowerSave(netBase string) {
 	}
 }
 
-// disableLatency disables USB autosuspend and audio power save
+// disableLatency disables USB autosuspend and audio power save.
 func (pm *PowerManager) disableLatency() {
 	log.Println("  -> Reverting USB & Audio Latency...")
+	pm.setUSBPowerControl("on")
+	pm.setAudioPowerSave(false)
+}
 
-	// 1. Disable USB Autosuspend
-	matches, _ := filepath.Glob("/sys/bus/usb/devices/*/power/control")
+func (pm *PowerManager) setUSBPowerControl(value string) {
+	matches, _ := filepath.Glob(pm.sysfsPath("bus/usb/devices/*/power/control"))
 	for _, path := range matches {
-		if err := os.WriteFile(path, []byte("on"), 0644); err != nil {
-			if pm.Debug {
-				log.Printf("  -> Failed to write %s: %v\n", path, err)
-			}
+		if err := os.WriteFile(path, []byte(value), 0644); err != nil {
+			log.Printf("  -> Failed to write %s: %v\n", path, err)
 		}
 	}
+}
 
-	// 2. Disable Audio Power Save
-	audioPath := "/sys/module/snd_hda_intel/parameters/power_save"
-	if _, err := os.Stat(audioPath); err == nil {
-		if err := os.WriteFile(audioPath, []byte("0"), 0644); err != nil {
-			log.Printf("  -> Failed to disable audio power save: %v\n", err)
+func (pm *PowerManager) setAudioPowerSave(enabled bool) {
+	value, controller := "0", "N"
+	if enabled {
+		value, controller = "1", "Y"
+	}
+	base := pm.sysfsPath("module/snd_hda_intel/parameters")
+	for name, content := range map[string]string{
+		"power_save":            value,
+		"power_save_controller": controller,
+	} {
+		path := filepath.Join(base, name)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			log.Printf("  -> Failed to set %s: %v\n", name, err)
 		}
 	}
 }
@@ -429,11 +483,11 @@ func commandExists(cmd string) bool {
 	return commandRunner.LookPath(cmd)
 }
 
-func setCPUPref(pref string) {
-	if _, err := os.Stat("/sys/devices/system/cpu/cpu0/cpufreq"); os.IsNotExist(err) {
+func setCPUPref(cpuRoot, pref string) {
+	if _, err := os.Stat(filepath.Join(cpuRoot, "cpu0", "cpufreq")); os.IsNotExist(err) {
 		return
 	}
-	matches, _ := filepath.Glob("/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference")
+	matches, _ := filepath.Glob(filepath.Join(cpuRoot, "cpu*", "cpufreq", "energy_performance_preference"))
 	for _, path := range matches {
 		if err := os.WriteFile(path, []byte(pref), 0644); err != nil {
 			log.Printf("  -> Failed to set CPU pref %s: %v\n", filepath.Base(path), err)
@@ -441,8 +495,7 @@ func setCPUPref(pref string) {
 	}
 }
 
-func setASPM(policy string) {
-	path := "/sys/module/pcie_aspm/parameters/policy"
+func setASPM(path, policy string) {
 	if _, err := os.Stat(path); err == nil {
 		if err := os.WriteFile(path, []byte(policy), 0644); err != nil {
 			log.Printf("  -> Failed to set ASPM policy %s: %v\n", policy, err)

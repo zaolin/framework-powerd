@@ -5,7 +5,7 @@
 A Go daemon to automatically manage power profiles on the **Framework Desktop**, specifically tailored for hybrid setups acting as both a **Steam Gaming Console** and an **AI Server**.
 
 > [!IMPORTANT]
-> This daemon is designed for [**Framework Desktop**](https://frame.work/desktop) usage and has been explicitly tested on [**CachyOS**](https://cachyos.org). It keeps the APU in a **balanced** profile with low wake-up latency for the 24/7 AI server, applies performance tunables when gaming (Active or Remote Play), and drastically reduces power consumption during idle operation.
+> This daemon is designed for [**Framework Desktop**](https://frame.work/desktop) usage and has been explicitly tested on [**CachyOS**](https://cachyos.org). It keeps the ACPI platform profile on **performance** by default, applies performance tunables when gaming (Active or Remote Play), and reduces power consumption during idle operation. The performance profile raises the power ceiling without forcing GPU clocks high.
 
 ## Features
 
@@ -26,7 +26,8 @@ A Go daemon to automatically manage power profiles on the **Framework Desktop**,
 - **Daemon Health**: `/status.health` and a diagnostic HA sensor expose turbostat, NVMe, metrics persistence and overall daemon status.
 - **Persistent Energy Metrics**: 24h, 7d and lifetime energy aggregates survive daemon restarts (atomic JSON state file).
 - **Health Endpoint**: Unauthenticated `/healthz` with monitor and persistence status for systemd/monitoring probes.
-- **REST API**: Allows manual mode overriding, idle resetting, and usage statistics.
+- **REST API**: Allows manual mode overriding, idle resetting, usage statistics, persisted configuration changes and graceful restart.
+- **Home Assistant Configuration Sync**: Sanitized daemon config mirrored into Home Assistant, with live-apply controls and restart-required badges.
 - **JWT Authentication**: Secure API access with JSON Web Tokens.
 - **Configuration File**: JSON-based daemon configuration.
 - **Systemd Integration**: Runs effectively as a background service.
@@ -72,22 +73,23 @@ The component diagram, monitor lifecycle and persistence internals are in
   discarded.
 - Wi-Fi and Ethernet devices are excluded from runtime power management.
   Chipsets such as the MediaTek MT7925 drop the link under aggressive ASPM or
-  `powertop --auto-tune`.
+  blanket runtime power management.
 
 ## Power State Flow
 
-The daemon pins the APU profile trio — `powerprofilesctl` **balanced**, CPU EPP **balance_performance**, scaling governor **powersave** — once at startup and re-asserts it on every transition. It never flips these per mode: the balanced profile keeps inference wake-up latency low while the 24/7 llama server is running, and the hardware scales dynamically. The scx scheduler (`scx_lavd`) is likewise pinned to **gaming** mode.
+The daemon pins the selected ACPI platform profile — **performance** by default, configurable as **balanced** — through `powerprofilesctl`. It also re-asserts CPU EPP **balance_performance** and scaling governor **powersave**. The profile only raises the power ceiling; GPU DPM remains on `auto`, so GPU GFXOFF and deep idle states stay available. The scx scheduler (`scx_lavd`) is pinned to **gaming** mode.
 
 What *does* switch with idle detection is the secondary tuning layer:
 
 | Tunable | Active Usage | Idle |
 |---|---|---|
 | PCIe ASPM | `performance` | `powersupersave` |
-| powertop auto-tune | off | on |
-| USB autosuspend / audio power-save | disabled | may re-enable* |
+| USB/audio power saving | off | on |
 | Game processes | running | recursively paused |
 
-\* USB/audio latency is disabled (reverted) on active transitions; during idle, `powertop --auto-tune` may re-enable autosuspend/power-save. Network devices are always excluded for stability.
+USB autosuspend and audio power-save are disabled on active transitions and
+enabled by explicit sysfs writes during idle. Network devices are always
+excluded for stability.
 
 **Remote Play + a running game** takes priority over idle. Otherwise idle wins; when active, a running game or Remote Play selects performance tunables, and an active desktop uses the default-active tunables.
 
@@ -107,14 +109,13 @@ flowchart TD
 
 The daemon relies on the following tools:
 
-- `powerprofilesctl`: For pinning the balanced system power profile.
+- `powerprofilesctl`: For selecting the ACPI platform profile (`performance` by default).
 - `turbostat`: For accurate power monitoring (usually part of `linux-tools` or `linux-cpupower`).
 - `libsystemd-dev`: Required for building (SMART journald integration uses cgo).
 - `smartmontools` (`smartd`, `smartctl`): SMART journal monitoring and NVMe fallback polling.
 - `nvme-cli` (`nvme`): Preferred direct NVMe health polling (optional but recommended).
 - `nft`/`iptables`/`firewall-cmd` (Optional): local firewall rule inventory; listening-port discovery works without them.
 - `framework_tool`: EC fan control, fan telemetry and RGB keyboard effects (optional; writes require root).
-- `powertop` (Optional): For auto-tuning power parameters.
 - `scxctl` (Optional): For sched-ext scheduler management (pinned to gaming mode).
 
 ### GPU Monitoring

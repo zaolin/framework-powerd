@@ -11,8 +11,13 @@ import (
 	"path/filepath"
 )
 
-// SaveJSON atomically writes v as indented JSON to path.
+// SaveJSON atomically writes v as indented JSON to path with mode 0644.
 func SaveJSON(path string, v any) error {
+	return SaveJSONMode(path, v, 0o644)
+}
+
+// SaveJSONMode atomically writes v as indented JSON using the given file mode.
+func SaveJSONMode(path string, v any, mode os.FileMode) error {
 	if path == "" {
 		return fmt.Errorf("persist: empty path")
 	}
@@ -39,7 +44,7 @@ func SaveJSON(path string, v any) error {
 		os.Remove(tmpName)
 	}
 
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		cleanup()
 		return fmt.Errorf("persist: chmod temp file: %w", err)
 	}

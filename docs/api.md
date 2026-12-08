@@ -14,8 +14,9 @@ valid token. Non-Bearer schemes are rejected.
 
 ## Rate limiting
 
-`POST /mode`, `POST /activity`, `POST /npu/power-mode`, `POST /fan/mode` and
-`POST /led/mode` allow **1 request/second with a burst of 5** per client IP. Exceeding it returns
+`POST /mode`, `POST /activity`, `POST /npu/power-mode`, `POST /fan/mode`,
+`POST /led/mode`, `PUT /config` and `POST /daemon/restart` allow **1
+request/second with a burst of 5** per client IP. Exceeding it returns
 `429 Too Many Requests`.
 
 All JSON responses set `Cache-Control: no-store`.
@@ -32,7 +33,7 @@ curl http://localhost:8080/healthz
 ```json
 {
   "status": "ok",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "uptime_seconds": 12345.6,
   "is_idle": false,
   "power_sample_age_seconds": 1.2,
@@ -84,8 +85,8 @@ Full daemon state. Requires auth.
 
 ```json
 {
-  "mode": "balanced",
-  "tunable_mode": "powersave",
+  "mode": "performance",
+  "tunable_mode": "performance",
   "is_idle": false,
   "seconds_until_idle": 241.5,
   "is_game_running": true,
@@ -165,16 +166,18 @@ Full daemon state. Requires auth.
     "cpu_model": "AMD Ryzen AI 7 350 w/ Radeon 860M",
     "cpu_count": 16,
     "total_ram_bytes": 50010562560,
-    "daemon_version": "1.11.0"
+    "daemon_version": "1.12.0"
   }
 }
 ```
 
 Notes:
 
-- `mode` is always `balanced`: the APU profile trio is pinned.
+- `mode` is the selected ACPI platform profile, `performance` by default and
+  configurable as `balanced`.
 - `tunable_mode` is the internal gate: `performance` or `powersave`. It only
-  selects the secondary tunables (ASPM, powertop, USB/audio latency).
+  selects the secondary tunables (ASPM and USB/audio power management). The
+  governor remains pinned to `powersave`.
 - `health` mirrors the `/healthz` payload exactly (overall status, monitor
   state, power sample age, metrics persistence) and is elided from the example
   for brevity.
@@ -197,6 +200,9 @@ Notes:
 - `nvme.devices[].health` is `ok`, `warning` or `critical`; `issues` explains
   which threshold was crossed. The block is present when NVMe polling is
   enabled.
+- `config` mirrors the sanitized file-backed configuration. `server.jwt_secret`
+  is always empty in this response. `restart_required` indicates saved changes
+  that still need a daemon restart.
 - SMART alerts are sticky: they include `id`, `severity`, `first_seen`,
   `last_seen` and `count`, and are persisted across daemon restarts.
 
@@ -214,11 +220,16 @@ curl -H "Authorization: Bearer $TOKEN" \
 Allowed modes: `performance`, `powersave`. Response:
 
 ```json
-{"message": "Mode set successfully", "mode": "balanced"}
+{
+  "message": "Mode set successfully",
+  "mode": "performance",
+  "tunable_mode": "performance"
+}
 ```
 
-`500` is returned if `powerprofilesctl` fails; the mode is not committed in
-that case.
+`mode` is the selected platform profile; `tunable_mode` echoes the requested
+secondary tunable setting. `500` is returned if `powerprofilesctl` fails; the
+mode is not committed in that case.
 
 ## `POST /activity`
 
@@ -464,13 +475,70 @@ curl -X POST http://localhost:8080/led/mode \
 Accepted values are `off`, `white` and `rainbow`. White is a static inspection mode; rainbow interpolates RGB values between the eight palette colors so movement is smooth rather than stepped. Off performs no startup
 writes and shutdown turns the LEDs off. A missing `framework_tool` returns 400.
 
+## `GET /config`
+
+Returns the sanitized file-backed daemon configuration. Requires auth.
+`server.jwt_secret` is never returned. This is the same block embedded in
+`/status`.
+
+```json
+{
+  "config": {
+    "server": {"address": "localhost", "port": 8080, "jwt_secret": "", "idle_timeout": "5m"},
+    "power": {"platform_profile": "performance"},
+    "led": {"mode": "rainbow", "frame_interval": "50ms"},
+    "network_audit": {"enabled": true, "poll_interval": "30s"}
+  },
+  "restart_required": false
+}
+```
+
+## `PUT /config`
+
+Accepts a partial configuration update, validates the merged result, applies
+hot-reloadable fields and writes the configuration file atomically. Requires
+auth.
+
+```bash
+curl -X PUT http://localhost:8080/config \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"power":{"platform_profile":"balanced"},"led":{"mode":"white"}}'
+```
+
+The response contains the full sanitized configuration; the example is
+abbreviated:
+
+```json
+{
+  "config": {"power": {"platform_profile": "balanced"}},
+  "restart_required": false
+}
+```
+
+`server.jwt_secret`, `server.address` and `server.port` are read-only through
+this API. The platform profile, fan mode and LED mode are applied live.
+Other changes are persisted and report `restart_required: true`.
+
+## `POST /daemon/restart`
+
+Requests a graceful daemon restart after saving configuration. Requires auth.
+
+```json
+{"message": "Restarting daemon"}
+```
+
+Returns `202`; the daemon exits gracefully and the shipped systemd unit starts
+it again. If no restart hook is configured, returns `501`.
+
 ## Errors
 
 | Status | Meaning |
 |---|---|
-| `400` | Invalid JSON, an unsupported mode, an NPU power-mode change the daemon cannot perform (no device, not root), or a fan mode change it cannot perform (unsupported, unknown). A disabled fan monitor returns `404`. |
+| `400` | Invalid JSON, an unsupported mode, invalid configuration, or a change the daemon cannot perform. A disabled monitor returns `404`. |
 | `401` | Missing/invalid token, wrong scheme, or `authorized=false`. |
 | `404` | Unknown path or optional monitor disabled. |
 | `405` | Wrong HTTP method. |
 | `429` | Rate limit exceeded. |
 | `500` | Power profile command failed. Details are logged server-side only. |
+| `501` | Daemon restart is not available. |

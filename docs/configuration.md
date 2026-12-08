@@ -45,6 +45,18 @@ happens to equal the built-in default still counts as explicit.
 | `jwt_secret` | string | `""` | HMAC secret for JWT auth. Empty requires `--disable-auth`. |
 | `idle_timeout` | duration | `5m` | Input inactivity before idle tunables are applied. |
 
+### `power`
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `platform_profile` | string | `performance` | ACPI platform profile: `performance` or `balanced`. |
+
+The profile is applied through `powerprofilesctl`. EPP is re-asserted to
+`balance_performance` and the scaling governor to `powersave` after the switch,
+because PPD versions differ in which CPU settings they touch. GPU DPM is not
+changed and remains on `auto`. The secondary idle/active tunables are independent
+of this profile.
+
 ### `smartd`
 
 | Key | Type | Default | Description |
@@ -215,6 +227,7 @@ whenever it is set.
 
 - `server.port` must be 1–65535; `server.idle_timeout` must be a positive Go
   duration.
+- `power.platform_profile` must be `performance` or `balanced`.
 - `smartd.alert_retention` must be a positive duration.
 - `metrics.state_file` must be set and `metrics.save_interval` must be a
   positive duration when `metrics.persist` is true.
@@ -249,6 +262,9 @@ whenever it is set.
     "port": 8080,
     "jwt_secret": "",
     "idle_timeout": "5m"
+  },
+  "power": {
+    "platform_profile": "performance"
   },
   "smartd": {
     "enabled": true,
@@ -341,6 +357,24 @@ A ready-to-copy file lives at [`configs/config.example.json`](../configs/config.
 It ships with LLM accounting disabled. Enable it only after installing the
 Caddy snippet described in [LLM request accounting](llm.md); without the
 snippet the access log never appears and the sensors stay at zero.
+
+CLI flags and environment overrides are runtime-only. A configuration update
+through Home Assistant or `PUT /config` writes the file-backed values and does
+not copy `--address`, `--port`, `--idle-timeout` or `JWT_SECRET` into the file.
+
+## Home Assistant sync
+
+The file-backed configuration is mirrored to Home Assistant through
+`/status.config` and `GET /config`. Partial updates through `PUT /config` are
+validated, written atomically with mode `0600`, and applied live for the platform
+profile, fan mode and LED mode. All other changes are saved and report
+`restart_required`; use the **Restart Daemon** button or restart the service.
+`server.jwt_secret` is never exposed, and `server.address`/`server.port` are
+read-only through the API so Home Assistant cannot lock itself out.
+
+The full configuration is available as attributes of the **Configuration**
+sensor; `framework_powerd.set_config` accepts a partial JSON object for options
+without a dedicated entity. See [Home Assistant entities](home_assistant.md).
 
 ## Credentials
 

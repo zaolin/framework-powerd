@@ -40,7 +40,7 @@ A separate Goroutine runs a ticker every **1 second**:
 1.  **Calculate Duration**: `timeSinceLastActivity = Now - lastActivity`.
 2.  **Check Timeout**: Compare against the configured timeout (`server.idle_timeout` or `--idle-timeout`, default: 5 minutes).
 3.  **Transitions**:
-    *   **Active -> Idle**: If duration ≥ timeout, sets the idle flag and calls `onIdle()`. The reconciler applies the idle secondary tunables and pauses the game tree. The APU profile trio remains **balanced**.
+    *   **Active -> Idle**: If duration ≥ timeout, sets the idle flag and calls `onIdle()`. The reconciler applies the idle secondary tunables and pauses the game tree. The selected ACPI platform profile remains unchanged.
     *   **Idle -> Active**: If duration < timeout, clears the idle flag and calls `onActive()`. The reconciler resumes a paused game and then chooses **performance** (game or Remote Play) or **default active** (desktop).
 
 ## Flow of Control

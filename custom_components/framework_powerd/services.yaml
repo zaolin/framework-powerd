@@ -20,3 +20,14 @@ reset_idle:
 refresh:
   name: Refresh
   description: Poll the daemon immediately instead of waiting for the next interval.
+
+set_config:
+  name: Set configuration
+  description: Persist a partial daemon configuration and apply hot-reloadable fields.
+  fields:
+    config:
+      name: Configuration
+      description: Partial configuration object, for example {"power":{"platform_profile":"balanced"}}.
+      required: true
+      selector:
+        object:

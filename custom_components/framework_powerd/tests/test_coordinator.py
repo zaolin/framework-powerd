@@ -451,3 +451,96 @@ class TestFanModeRequest:
         else:
             raise AssertionError("expected HomeAssistantError for an unknown mode")
         coordinator.async_request_refresh.assert_not_awaited()
+
+    def test_update_config(self):
+        import asyncio
+        from unittest.mock import patch
+
+        coordinator = self._coordinator()
+        coordinator.async_request_refresh = AsyncMock()
+        captured = {}
+
+        class FakeResponse:
+            status = 200
+
+            async def json(self):
+                return {"config": {}, "restart_required": False}
+
+            async def text(self):
+                return ""
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def put(self, url, headers=None, json=None):
+                captured["url"] = url
+                captured["headers"] = headers
+                captured["json"] = json
+                return FakeResponse()
+
+        with patch("aiohttp.ClientSession", FakeSession):
+            asyncio.run(
+                coordinator.async_update_config(
+                    {"power": {"platform_profile": "balanced"}}
+                )
+            )
+
+        assert captured["url"] == "http://localhost:8080/config"
+        assert captured["json"] == {"power": {"platform_profile": "balanced"}}
+        assert captured["headers"]["Authorization"] == "Bearer test-token"
+        coordinator.async_request_refresh.assert_awaited_once()
+
+    def test_restart_daemon(self):
+        import asyncio
+        from unittest.mock import patch
+
+        coordinator = self._coordinator()
+        coordinator.async_request_refresh = AsyncMock()
+        captured = {}
+
+        class FakeResponse:
+            status = 202
+
+            async def json(self):
+                return {"message": "Restarting daemon"}
+
+            async def text(self):
+                return ""
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                captured["url"] = url
+                return FakeResponse()
+
+        with patch("aiohttp.ClientSession", FakeSession):
+            asyncio.run(coordinator.async_restart())
+
+        assert captured["url"] == "http://localhost:8080/daemon/restart"

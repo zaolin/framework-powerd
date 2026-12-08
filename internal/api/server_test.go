@@ -39,6 +39,13 @@ func (f *fakeRunner) Run(name string, args ...string) error {
 func (f *fakeRunner) LookPath(name string) bool { return f.available[name] }
 
 // withRunner swaps power.commandRunner for the test and restores it on cleanup.
+func testPowerManager(t *testing.T) *power.PowerManager {
+	t.Helper()
+	pm := power.NewPowerManager()
+	pm.SetSysfsRoot(t.TempDir())
+	return pm
+}
+
 func withRunner(t *testing.T, r power.ExecRunner) {
 	t.Helper()
 	orig := power.CommandRunner()
@@ -47,7 +54,7 @@ func withRunner(t *testing.T, r power.ExecRunner) {
 }
 
 func TestNewServer(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 
@@ -65,7 +72,7 @@ func TestNewServer(t *testing.T) {
 }
 
 func TestNewServer_WithJWT(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 
 	secret := "test-secret"
@@ -77,7 +84,7 @@ func TestNewServer_WithJWT(t *testing.T) {
 }
 
 func TestNewServer_WithSmartd(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -94,7 +101,7 @@ func TestNewServer_WithSmartd(t *testing.T) {
 }
 
 func TestHandleMode_Performance(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -118,8 +125,11 @@ func TestHandleMode_Performance(t *testing.T) {
 	var resp map[string]string
 	json.Unmarshal(w.Body.Bytes(), &resp)
 
-	if resp["mode"] != "balanced" {
-		t.Errorf("Expected mode 'balanced', got '%s'", resp["mode"])
+	if resp["mode"] != "performance" {
+		t.Errorf("Expected mode 'performance', got '%s'", resp["mode"])
+	}
+	if resp["tunable_mode"] != "performance" {
+		t.Errorf("Expected tunable_mode 'performance', got '%s'", resp["tunable_mode"])
 	}
 	if got := pm.CurrentTunableState(); got != "performance" {
 		t.Errorf("tunable mode = %q, want performance", got)
@@ -127,7 +137,7 @@ func TestHandleMode_Performance(t *testing.T) {
 }
 
 func TestHandleMode_Powersave(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -150,8 +160,11 @@ func TestHandleMode_Powersave(t *testing.T) {
 	var resp map[string]string
 	json.Unmarshal(w.Body.Bytes(), &resp)
 
-	if resp["mode"] != "balanced" {
-		t.Errorf("Expected mode 'balanced', got '%s'", resp["mode"])
+	if resp["mode"] != "performance" {
+		t.Errorf("Expected mode 'performance', got '%s'", resp["mode"])
+	}
+	if resp["tunable_mode"] != "powersave" {
+		t.Errorf("Expected tunable_mode 'powersave', got '%s'", resp["tunable_mode"])
 	}
 	if got := pm.CurrentTunableState(); got != "powersave" {
 		t.Errorf("tunable mode = %q, want powersave", got)
@@ -162,7 +175,7 @@ func TestHandleMode_Powersave(t *testing.T) {
 // SetPerformance returns the error and HandleMode responds 500 instead of
 // falsely reporting success.
 func TestHandleMode_PowerProfilectlFails(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -191,8 +204,8 @@ func TestHandleMode_PowerProfilectlFails(t *testing.T) {
 		t.Errorf("expected generic error 'Failed to set mode', got %q", resp["error"])
 	}
 
-	// currentMode must NOT have been committed on failure. With the balanced
-	// pinning, an uncommitted mode reports "" (not "balanced").
+	// currentMode must NOT have been committed on failure. An uncommitted mode
+	// reports "" rather than the selected platform profile.
 	if got := pm.CurrentTunableState(); got != "" {
 		t.Errorf("tunable mode must stay empty when the primary command failed, got %q", got)
 	}
@@ -205,7 +218,7 @@ type errString struct{ s string }
 func (e *errString) Error() string { return e.s }
 
 func TestHandleMode_Invalid(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -225,7 +238,7 @@ func TestHandleMode_Invalid(t *testing.T) {
 }
 
 func TestHandleMode_WrongMethod(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -241,7 +254,7 @@ func TestHandleMode_WrongMethod(t *testing.T) {
 }
 
 func TestHandleActivity(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -264,7 +277,7 @@ func TestHandleActivity(t *testing.T) {
 }
 
 func TestHandleActivity_WrongMethod(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -280,7 +293,7 @@ func TestHandleActivity_WrongMethod(t *testing.T) {
 }
 
 func TestHandleSmartdStats_NotEnabled(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -296,7 +309,7 @@ func TestHandleSmartdStats_NotEnabled(t *testing.T) {
 }
 
 func TestHandleSmartdStats_WithMonitor(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 
@@ -327,7 +340,7 @@ func TestHandleSmartdStats_WithMonitor(t *testing.T) {
 }
 
 func TestAuthMiddleware_NoSecret(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -347,7 +360,7 @@ func TestAuthMiddleware_NoSecret(t *testing.T) {
 }
 
 func TestAuthMiddleware_WithSecret_NoToken(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -367,7 +380,7 @@ func TestAuthMiddleware_WithSecret_NoToken(t *testing.T) {
 }
 
 func TestAuthMiddleware_WithSecret_InvalidToken(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -388,7 +401,7 @@ func TestAuthMiddleware_WithSecret_InvalidToken(t *testing.T) {
 }
 
 func TestAuthMiddleware_WithSecret_ValidToken(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -423,7 +436,7 @@ func generateTestToken(secret string) string {
 // must include is_game_running so the HA integration can use it directly
 // instead of inferring it from game_pid > 0.
 func TestHandleStatus_IncludesIsGameRunning(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(true, false, true, 4242, false) // idle, not RP, game running, pid 4242, not paused
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -459,7 +472,7 @@ func TestHandleStatus_IncludesIsGameRunning(t *testing.T) {
 // TestRateLimit_BurstExceeded verifies S9: the rate limiter allows a burst of
 // 5 requests then returns 429 on the 6th.
 func TestRateLimit_BurstExceeded(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -499,7 +512,7 @@ func TestRateLimit_BurstExceeded(t *testing.T) {
 // TestHandleStatus_NilMonitors verifies HandleStatus doesn't panic when
 // smartd/gpu monitors are nil.
 func TestHandleStatus_NilMonitors(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -515,7 +528,7 @@ func TestHandleStatus_NilMonitors(t *testing.T) {
 
 // TestHandleStatus_WrongMethod verifies HandleStatus rejects non-GET.
 func TestHandleStatus_WrongMethod(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/status", nil)
 	w := httptest.NewRecorder()
 	server.HandleStatus(w, req)
@@ -526,7 +539,7 @@ func TestHandleStatus_WrongMethod(t *testing.T) {
 
 // TestHandleSmartdStats_WrongMethod verifies the endpoint rejects non-GET.
 func TestHandleSmartdStats_WrongMethod(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/smartd/stats", nil)
 	w := httptest.NewRecorder()
 	server.HandleSmartdStats(w, req)
@@ -538,7 +551,7 @@ func TestHandleSmartdStats_WrongMethod(t *testing.T) {
 // TestAuthMiddleware_UnauthorizedClaim verifies S6: a token with authorized=false
 // is rejected.
 func TestAuthMiddleware_UnauthorizedClaim(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	// Generate a token with authorized=false
 	claims := jwt.MapClaims{
@@ -565,7 +578,7 @@ func TestAuthMiddleware_UnauthorizedClaim(t *testing.T) {
 // TestAuthMiddleware_NonBearerScheme verifies S7: a non-Bearer Authorization
 // header is rejected.
 func TestAuthMiddleware_NonBearerScheme(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	handler := server.AuthMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -584,7 +597,7 @@ func TestAuthMiddleware_NonBearerScheme(t *testing.T) {
 // TestHandleHealth verifies the unauthenticated health endpoint exposes the
 // expected liveness fields and no control-plane secrets.
 func TestHandleHealth(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "secret", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{DaemonVersion: "1.6.0"}, nil, nil)
 
@@ -664,7 +677,7 @@ func TestHealthStatus(t *testing.T) {
 
 // TestHandleHealth_WrongMethod verifies /healthz rejects non-GET.
 func TestHandleHealth_WrongMethod(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 	w := httptest.NewRecorder()
 	server.HandleHealth(w, req)
@@ -676,7 +689,7 @@ func TestHandleHealth_WrongMethod(t *testing.T) {
 // TestHandleStatus_IncludesLifetimeEnergy verifies the lifetime counter is
 // exposed in the power status block.
 func TestHandleStatus_IncludesLifetimeEnergy(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
@@ -700,7 +713,7 @@ func TestHandleStatus_IncludesLifetimeEnergy(t *testing.T) {
 // TestRateLimit_PerHostNotPerConnection verifies the limiter keys on the
 // client IP, not the ephemeral source port.
 func TestRateLimit_PerHostNotPerConnection(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	called := 0
 	handler := server.RateLimit(func(w http.ResponseWriter, r *http.Request) {
@@ -732,7 +745,7 @@ func TestRateLimit_PerHostNotPerConnection(t *testing.T) {
 
 // TestHandleStatus_IncludesMemory verifies the dynamic memory block is exposed.
 func TestHandleStatus_IncludesMemory(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/status", nil)
 	w := httptest.NewRecorder()
@@ -759,7 +772,7 @@ func TestHandleStatus_IncludesMemory(t *testing.T) {
 // TestHandleHealth_IncludesMemory verifies the health payload carries the
 // memory pressure value.
 func TestHandleHealth_IncludesMemory(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	w := httptest.NewRecorder()
@@ -775,7 +788,7 @@ func TestHandleHealth_IncludesMemory(t *testing.T) {
 }
 
 func TestHandleNVMeStats_NotEnabled(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/nvme/stats", nil)
 	w := httptest.NewRecorder()
 	server.HandleNVMeStats(w, req)
@@ -786,7 +799,7 @@ func TestHandleNVMeStats_NotEnabled(t *testing.T) {
 
 func TestHandleNVMeStats_WithMonitor(t *testing.T) {
 	nvmeMon := nvme.NewMonitor(config.NVMeConfig{Enabled: true, PollInterval: "15m"})
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nvmeMon, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nvmeMon, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/nvme/stats", nil)
 	w := httptest.NewRecorder()
@@ -805,7 +818,7 @@ func TestHandleNVMeStats_WithMonitor(t *testing.T) {
 }
 
 func TestHandleNVMeStats_WrongMethod(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/nvme/stats", nil)
 	w := httptest.NewRecorder()
 	server.HandleNVMeStats(w, req)
@@ -815,7 +828,7 @@ func TestHandleNVMeStats_WrongMethod(t *testing.T) {
 }
 
 func TestHandleHealth_NVMeDisabled(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	w := httptest.NewRecorder()
 	server.HandleHealth(w, req)
@@ -831,7 +844,7 @@ func TestHandleHealth_NVMeDisabled(t *testing.T) {
 
 func TestHandleStatus_IncludesNVMe(t *testing.T) {
 	nvmeMon := nvme.NewMonitor(config.NVMeConfig{Enabled: true, PollInterval: "15m"})
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nvmeMon, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nvmeMon, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/status", nil)
 	w := httptest.NewRecorder()
@@ -849,7 +862,7 @@ func TestHandleStatus_IncludesNVMe(t *testing.T) {
 // TestHandleStatus_ModeTunableAndHealth verifies the reported APU profile,
 // the internal tunable gate and the embedded health block.
 func TestHandleStatus_ModeTunableAndHealth(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	pm.SetState(false, false, false, 0, false)
 	powerMon := power.NewPowerMonitor()
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -867,8 +880,8 @@ func TestHandleStatus_ModeTunableAndHealth(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid json: %v", err)
 	}
-	if resp["mode"] != "balanced" {
-		t.Errorf("mode = %v, want balanced", resp["mode"])
+	if resp["mode"] != "performance" {
+		t.Errorf("mode = %v, want performance", resp["mode"])
 	}
 	if resp["tunable_mode"] != "performance" {
 		t.Errorf("tunable_mode = %v, want performance", resp["tunable_mode"])
@@ -886,7 +899,7 @@ func TestHandleStatus_ModeTunableAndHealth(t *testing.T) {
 }
 
 func TestHandleLLMStats_NotEnabled(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/llm/stats", nil)
 	w := httptest.NewRecorder()
 	server.HandleLLMStats(w, req)
@@ -897,7 +910,7 @@ func TestHandleLLMStats_NotEnabled(t *testing.T) {
 
 func TestHandleLLMStats_WithMonitor(t *testing.T) {
 	llmMon := llm.NewMonitor(config.LLMConfig{Enabled: true, AccessLog: "/tmp/x.log"}, config.PricingConfig{})
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, llmMon, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, llmMon, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/llm/stats", nil)
 	w := httptest.NewRecorder()
@@ -916,7 +929,7 @@ func TestHandleLLMStats_WithMonitor(t *testing.T) {
 }
 
 func TestHandleLLMStats_WrongMethod(t *testing.T) {
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/llm/stats", nil)
 	w := httptest.NewRecorder()
 	server.HandleLLMStats(w, req)
@@ -927,7 +940,7 @@ func TestHandleLLMStats_WrongMethod(t *testing.T) {
 
 func TestHandleStatus_IncludesLLM(t *testing.T) {
 	llmMon := llm.NewMonitor(config.LLMConfig{Enabled: true, AccessLog: "/tmp/x.log"}, config.PricingConfig{})
-	server := NewServer(power.NewPowerManager(), power.NewPowerMonitor(), "", nil, nil, llmMon, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
+	server := NewServer(testPowerManager(t), power.NewPowerMonitor(), "", nil, nil, llmMon, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/status", nil)
 	w := httptest.NewRecorder()
@@ -943,7 +956,7 @@ func TestHandleStatus_IncludesLLM(t *testing.T) {
 }
 
 func TestHandleNPUStats(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 
 	disabled := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -979,7 +992,7 @@ func TestHandleNPUStats(t *testing.T) {
 }
 
 func TestHandleNPUPowerMode(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 
 	disabled := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -1031,7 +1044,7 @@ func TestHandleNPUPowerMode(t *testing.T) {
 }
 
 func TestHandleStatusIncludesNPU(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 	mon := npu.NewMonitor(config.NPUConfig{Enabled: true})
 	server := NewServer(pm, powerMon, "", nil, nil, nil, mon, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -1067,7 +1080,7 @@ func TestHealthStatusFan(t *testing.T) {
 }
 
 func TestHandleFanStats(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 
 	disabled := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -1102,7 +1115,7 @@ func TestHandleFanStats(t *testing.T) {
 }
 
 func TestHandleFanMode(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 
 	disabled := NewServer(pm, powerMon, "", nil, nil, nil, nil, nil, nil, sysinfo.SystemInfo{}, nil, nil)
@@ -1149,7 +1162,7 @@ func TestHandleFanMode(t *testing.T) {
 }
 
 func TestHandleStatusIncludesFan(t *testing.T) {
-	pm := power.NewPowerManager()
+	pm := testPowerManager(t)
 	powerMon := power.NewPowerMonitor()
 	mon := fan.NewMonitor(config.FanConfig{Enabled: true, Mode: "curve"})
 	server := NewServer(pm, powerMon, "", nil, nil, nil, nil, mon, nil, sysinfo.SystemInfo{}, nil, nil)

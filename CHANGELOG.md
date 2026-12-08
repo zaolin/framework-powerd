@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [1.12.0] - 2026-12-08
+
+### Changed
+
+- The ACPI platform profile now defaults to `performance` through the new
+  `power.platform_profile` setting. `balanced` remains available. EPP is still
+  re-asserted to `balance_performance` after `powerprofilesctl`, and GPU DPM
+  stays on `auto`.
+- `powertop --auto-tune` was replaced by explicit USB autosuspend and audio
+  power-save sysfs writes. `powertop` is no longer an optional dependency.
+  This deliberately does not reproduce powertop's PCI runtime-PM, SATA,
+  watchdog or VM-writeback tuning; only the tunables this daemon manages.
+- `/status.mode` and the Home Assistant Power Mode sensor now report the
+  selected ACPI platform profile instead of always `balanced`. `POST /mode`
+  additionally returns `tunable_mode` so automations can distinguish the
+  platform profile from the requested secondary tunable state.
+
+### Added
+
+- Sanitized configuration mirror and writable config API (`GET/PUT /config`,
+  `/status.config`) with live apply for platform profile, fan mode and LED mode.
+  Other changes persist atomically and report `restart_required`.
+- Home Assistant configuration entities, a full Configuration attributes
+  sensor, `framework_powerd.set_config` and a **Restart Daemon** button.
+- `POST /daemon/restart` for a graceful daemon restart after saving config.
+
 ## [1.11.0] - 2026-11-23
 
 ### Added

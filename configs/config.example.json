@@ -5,6 +5,9 @@
     "jwt_secret": "",
     "idle_timeout": "5m"
   },
+  "power": {
+    "platform_profile": "performance"
+  },
   "smartd": {
     "enabled": true,
     "service_unit": "smartd.service",

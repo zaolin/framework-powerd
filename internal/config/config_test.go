@@ -802,3 +802,25 @@ func TestLEDConfig_Validate(t *testing.T) {
 		t.Error("frame interval above 5s must fail")
 	}
 }
+
+func TestPowerConfig_Defaults(t *testing.T) {
+	cfg := DefaultConfig().Power
+	if got := cfg.GetPlatformProfile(); got != "performance" {
+		t.Errorf("platform profile = %q, want performance", got)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default power config invalid: %v", err)
+	}
+}
+
+func TestPowerConfig_Validate(t *testing.T) {
+	cfg := DefaultConfig().Power
+	cfg.PlatformProfile = "balanced"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("balanced must be accepted: %v", err)
+	}
+	cfg.PlatformProfile = "powersave"
+	if err := cfg.Validate(); err == nil {
+		t.Error("invalid platform profile must fail")
+	}
+}

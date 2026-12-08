@@ -202,30 +202,19 @@ class TestLifetimeEnergySensor:
 
 
 class TestPowerModeSensor:
-    """Test PowerModeSensor — passthrough of the daemon's reported mode.
+    """Test PowerModeSensor — passthrough of the selected platform profile."""
 
-    With the balanced APU pinning the daemon always reports "balanced"
-    regardless of the internal performance/powersave tunable gate, so the
-    sensor must display that string verbatim without any value branching.
-    """
-
-    def test_native_value_balanced(self, mock_coordinator):
-        """native_value should return the daemon-reported mode verbatim."""
+    def test_native_value_performance(self, mock_coordinator):
         from custom_components.framework_powerd.sensor import PowerModeSensor
 
         sensor = PowerModeSensor(mock_coordinator)
-        assert sensor.native_value == "balanced"
+        assert sensor.native_value == "performance"
 
-    def test_native_value_maps_legacy_values_to_balanced(self, mock_coordinator):
-        """Older daemons reported the tunable gate; the APU profile is balanced."""
+    def test_native_value_is_not_mapped(self, mock_coordinator):
         from custom_components.framework_powerd.sensor import PowerModeSensor
 
-        mock_coordinator.data["mode"] = "performance"
-        sensor = PowerModeSensor(mock_coordinator)
-        assert sensor.native_value == "balanced"
-
-        mock_coordinator.data["mode"] = "powersave"
-        assert sensor.native_value == "balanced"
+        mock_coordinator.data["mode"] = "balanced"
+        assert PowerModeSensor(mock_coordinator).native_value == "balanced"
 
     def test_native_value_missing_mode(self, mock_coordinator):
         """Missing mode key should return None, not raise."""
@@ -536,6 +525,12 @@ class TestTunableModeSensor:
         del mock_coordinator.data["tunable_mode"]
         mock_coordinator.data["mode"] = "performance"
         assert TunableModeSensor(mock_coordinator).native_value == "performance"
+
+    def test_empty_tunable_mode_does_not_fall_back(self, mock_coordinator):
+        from custom_components.framework_powerd.sensor import TunableModeSensor
+
+        mock_coordinator.data["tunable_mode"] = ""
+        assert TunableModeSensor(mock_coordinator).native_value is None
 
     def test_unique_id(self, mock_coordinator):
         from custom_components.framework_powerd.sensor import TunableModeSensor
@@ -1455,3 +1450,15 @@ class TestNetworkServiceSensors:
         entities = build_network_service_entities(mock_coordinator, registered)
         assert len(entities) == NETWORK_SERVICE_LIMIT
         assert len(registered) == NETWORK_SERVICE_LIMIT
+
+
+class TestConfigurationSensor:
+    def test_mirrors_sanitized_config(self, mock_coordinator):
+        from custom_components.framework_powerd.sensor import ConfigurationSensor
+
+        sensor = ConfigurationSensor(mock_coordinator)
+        assert sensor.native_value == "synced"
+        attrs = sensor.extra_state_attributes
+        assert attrs["power"]["platform_profile"] == "performance"
+        assert attrs["led"]["frame_interval"] == "50ms"
+        assert attrs["server"]["jwt_secret"] == ""

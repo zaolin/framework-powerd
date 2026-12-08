@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zaolin/framework-powerd/internal/config"
 	"github.com/zaolin/framework-powerd/internal/fan"
 	"github.com/zaolin/framework-powerd/internal/gpu"
 	"github.com/zaolin/framework-powerd/internal/led"
@@ -59,6 +60,8 @@ type StatusResponse struct {
 	Fan              *fan.Stats                  `json:"fan,omitempty"`
 	Network          *netaudit.Stats             `json:"network,omitempty"`
 	LED              *led.Stats                  `json:"led,omitempty"`
+	Config           *config.Config              `json:"config,omitempty"`
+	RestartRequired  bool                        `json:"restart_required"`
 	SystemInfo       sysinfo.SystemInfo          `json:"system_info"`
 	Health           HealthResponse              `json:"health"`
 }
@@ -100,6 +103,9 @@ type Server struct {
 	fanMonitor     *fan.Monitor
 	networkMonitor *netaudit.Monitor
 	ledController  *led.Controller
+	configStore    *config.Store
+	restart        func()
+	restartOnce    sync.Once
 	jwtSecret      []byte
 	sysInfo        sysinfo.SystemInfo
 	startedAt      time.Time
@@ -127,6 +133,16 @@ func NewServer(pm *power.PowerManager, monitor *power.PowerMonitor, jwtSecret st
 		startedAt:      time.Now(),
 		rateBuckets:    make(map[string]*rateBucket),
 	}
+}
+
+// SetConfigStore attaches the writable configuration store.
+func (s *Server) SetConfigStore(store *config.Store) {
+	s.configStore = store
+}
+
+// SetRestartFunc registers the daemon restart callback.
+func (s *Server) SetRestartFunc(restart func()) {
+	s.restart = restart
 }
 
 // writeJSON centralizes JSON responses and prevents caching of live state.
@@ -279,8 +295,9 @@ func (s *Server) HandleMode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
-		"message": "Mode set successfully",
-		"mode":    "balanced",
+		"message":      "Mode set successfully",
+		"mode":         s.pm.GetCurrentMode(),
+		"tunable_mode": req.Mode,
 	})
 }
 
@@ -329,6 +346,11 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.ledController != nil {
 		stats := s.ledController.GetStats()
 		resp.LED = &stats
+	}
+	if s.configStore != nil {
+		view := s.configStore.View()
+		resp.Config = &view
+		resp.RestartRequired = s.configStore.RestartPending()
 	}
 	if s.gpuMonitor != nil {
 		stats := s.gpuMonitor.GetStats()
@@ -532,7 +554,13 @@ func (s *Server) HandleFanMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mode is required", http.StatusBadRequest)
 		return
 	}
-	if err := s.fanMonitor.SetMode(req.Mode); err != nil {
+	if s.configStore != nil {
+		payload, _ := json.Marshal(map[string]any{"fan": map[string]string{"mode": req.Mode}})
+		if _, _, err := s.configStore.Update(payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else if err := s.fanMonitor.SetMode(req.Mode); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -571,6 +599,60 @@ func (s *Server) HandleNPUPowerMode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"mode": req.Mode})
+}
+
+// HandleConfig returns the sanitized file-backed configuration or applies a
+// partial update.
+func (s *Server) HandleConfig(w http.ResponseWriter, r *http.Request) {
+	if s.configStore == nil {
+		http.Error(w, "Configuration API not enabled", http.StatusNotFound)
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"config":           s.configStore.View(),
+			"restart_required": s.configStore.RestartPending(),
+		})
+		return
+	}
+	if r.Method != http.MethodPut {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	updated, restart, err := s.configStore.Update(json.RawMessage(body))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	view := updated.Sanitized()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":           &view,
+		"restart_required": restart,
+	})
+}
+
+// HandleRestart requests a graceful daemon restart.
+func (s *Server) HandleRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.restart == nil {
+		http.Error(w, "Restart is not available", http.StatusNotImplemented)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"message": "Restarting daemon"})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	s.restartOnce.Do(s.restart)
 }
 
 // HandleNetworkStats returns the local listening-port and firewall inventory.
@@ -623,7 +705,13 @@ func (s *Server) HandleLEDMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mode is required", http.StatusBadRequest)
 		return
 	}
-	if err := s.ledController.SetMode(r.Context(), request.Mode); err != nil {
+	if s.configStore != nil {
+		payload, _ := json.Marshal(map[string]any{"led": map[string]string{"mode": request.Mode}})
+		if _, _, err := s.configStore.Update(payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else if err := s.ledController.SetMode(r.Context(), request.Mode); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
