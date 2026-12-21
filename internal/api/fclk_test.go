@@ -208,7 +208,7 @@ func TestHandleGPUFCLKMode_FailureDoesNotPersist(t *testing.T) {
 	}
 }
 
-func TestHandleGPUFCLKMode_RetriesPendingSameTarget(t *testing.T) {
+func TestHandleGPUFCLKMode_DoesNotDuplicatePendingApply(t *testing.T) {
 	monitor := &fakeGPUMonitor{skipApply: true, retrying: true}
 	server, _ := fclkAPIServer(t, monitor)
 
@@ -218,11 +218,11 @@ func TestHandleGPUFCLKMode_RetriesPendingSameTarget(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	if len(monitor.calls) != 1 || monitor.calls[0].mode != "auto" {
-		t.Fatalf("pending target was not retried: %+v", monitor.calls)
+	if len(monitor.calls) != 0 {
+		t.Fatalf("handler duplicated a pending apply: %+v", monitor.calls)
 	}
-	if monitor.retrying {
-		t.Fatal("fake remained retrying after successful retry")
+	if !monitor.retrying {
+		t.Fatal("handler changed pending state; reconciliation owns the retry")
 	}
 }
 

@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	fclkPerfFile     = "power_dpm_force_performance_level"
-	fclkDPMFile      = "pp_dpm_fclk"
-	fclkStartupDelay = 30 * time.Second
+	fclkPerfFile       = "power_dpm_force_performance_level"
+	fclkDPMFile        = "pp_dpm_fclk"
+	fclkStartupDelay   = 30 * time.Second
+	fclkVerifyTimeout  = 2 * time.Second
+	fclkVerifyInterval = 100 * time.Millisecond
 )
 
 var errFCLKUnsupported = errors.New("gpu: FCLK control is not supported by this GPU")
@@ -28,7 +30,9 @@ type fclkController struct {
 	now          func() time.Time
 	startedAt    time.Time
 	startupDelay time.Duration
+	readFile     func(path string) ([]byte, error)
 	writeFile    func(path, content string) error
+	sleep        func(time.Duration)
 	stats        FCLKStats
 	lastLogged   string
 	pending      *fclkSelection
@@ -64,9 +68,11 @@ func newFCLKController(devicePath, mode string, index *int) *fclkController {
 		index:        cloneInt(index),
 		now:          time.Now,
 		startupDelay: fclkStartupDelay,
+		readFile:     os.ReadFile,
 		writeFile: func(path, content string) error {
 			return os.WriteFile(path, []byte(content), 0o644)
 		},
+		sleep: time.Sleep,
 	}
 	c.startedAt = c.now()
 	c.stats = FCLKStats{
@@ -160,7 +166,11 @@ func parseFCLKTable(content string) (fclkTable, error) {
 }
 
 func readFCLKSnapshot(devicePath string) (fclkSnapshot, error) {
-	content, err := os.ReadFile(filepath.Join(devicePath, fclkDPMFile))
+	return readFCLKSnapshotWith(devicePath, os.ReadFile)
+}
+
+func readFCLKSnapshotWith(devicePath string, readFile func(string) ([]byte, error)) (fclkSnapshot, error) {
+	content, err := readFile(filepath.Join(devicePath, fclkDPMFile))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fclkSnapshot{}, errFCLKUnsupported
@@ -171,7 +181,7 @@ func readFCLKSnapshot(devicePath string) (fclkSnapshot, error) {
 	if err != nil {
 		return fclkSnapshot{}, err
 	}
-	levelData, err := os.ReadFile(filepath.Join(devicePath, fclkPerfFile))
+	levelData, err := readFile(filepath.Join(devicePath, fclkPerfFile))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fclkSnapshot{}, fmt.Errorf("%w: missing %s", errFCLKUnsupported, fclkPerfFile)
@@ -201,6 +211,10 @@ func readFCLKSnapshot(devicePath string) (fclkSnapshot, error) {
 		snap.activeFrequencyMHz = &frequency
 	}
 	return snap, nil
+}
+
+func (c *fclkController) readSnapshotLocked() (fclkSnapshot, error) {
+	return readFCLKSnapshotWith(c.devicePath, c.readFile)
 }
 
 func highestFCLKState(states []FCLKState) (FCLKState, bool) {
@@ -284,7 +298,7 @@ func (c *fclkController) setModeLocked(mode string, index *int, retryOnFailure b
 	}
 	previousPending := c.pending
 
-	before, err := readFCLKSnapshot(c.devicePath)
+	before, err := c.readSnapshotLocked()
 	if err != nil {
 		if retryOnFailure {
 			c.setPendingLocked(mode, index)
@@ -302,7 +316,7 @@ func (c *fclkController) setModeLocked(mode string, index *int, retryOnFailure b
 		return err
 	}
 
-	after, applyErr, restoreFailed := c.applyTargetLocked(before, mode, targetIndex)
+	after, applyErr, restoreFailed, settled := c.applyTargetLocked(before, mode, targetIndex)
 	if applyErr != nil {
 		switch {
 		case restoreFailed || retryOnFailure:
@@ -323,6 +337,11 @@ func (c *fclkController) setModeLocked(mode string, index *int, retryOnFailure b
 		c.index = nil
 	}
 	c.pending = nil
+	if !settled {
+		c.setPendingLocked(mode, index)
+		c.recordLocked(after, true, false, fclkInactiveError(targetIndex, after).Error())
+		return nil
+	}
 	c.recordLocked(after, true, false, "")
 	return nil
 }
@@ -334,55 +353,90 @@ func fclkActiveLabel(snap fclkSnapshot) string {
 	return strconv.Itoa(*snap.activeIndex)
 }
 
-func (c *fclkController) restoreAfterFailureLocked(before fclkSnapshot, primary error) (fclkSnapshot, error, bool) {
+func (c *fclkController) pollTargetLocked(match func(fclkSnapshot) bool) (fclkSnapshot, bool, error) {
+	snap, err := c.readSnapshotLocked()
+	if err != nil {
+		return snap, false, err
+	}
+	if match(snap) {
+		return snap, true, nil
+	}
+	for waited := time.Duration(0); waited < fclkVerifyTimeout; waited += fclkVerifyInterval {
+		c.sleep(fclkVerifyInterval)
+		snap, err = c.readSnapshotLocked()
+		if err != nil {
+			return snap, false, err
+		}
+		if match(snap) {
+			return snap, true, nil
+		}
+	}
+	return snap, false, nil
+}
+
+func (c *fclkController) failTargetLocked(before fclkSnapshot, primary error) (fclkSnapshot, error, bool, bool) {
 	after, restoreErr := c.restoreLocked(before)
 	if restoreErr != nil {
-		if actual, err := readFCLKSnapshot(c.devicePath); err == nil {
+		if actual, err := c.readSnapshotLocked(); err == nil {
 			after = actual
 		}
 	}
-	return after, errors.Join(primary, restoreErr), restoreErr != nil
+	return after, errors.Join(primary, restoreErr), restoreErr != nil, false
 }
 
-func (c *fclkController) applyTargetLocked(before fclkSnapshot, mode string, targetIndex int) (fclkSnapshot, error, bool) {
+func fclkInactiveError(targetIndex int, after fclkSnapshot) error {
+	return fmt.Errorf("gpu: FCLK state %d accepted but not active yet (level %q, active %s)", targetIndex, after.performanceLevel, fclkActiveLabel(after))
+}
+
+func (c *fclkController) applyTargetLocked(before fclkSnapshot, mode string, targetIndex int) (fclkSnapshot, error, bool, bool) {
 	if mode == "auto" {
 		if before.performanceLevel == "auto" {
-			return before, nil, false
+			return before, nil, false, true
 		}
 		if err := c.writeFile(c.perfPath(), "auto\n"); err != nil {
-			return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: restore FCLK auto mode: %w", err))
+			return c.failTargetLocked(before, fmt.Errorf("gpu: restore FCLK auto mode: %w", err))
 		}
-		after, err := readFCLKSnapshot(c.devicePath)
+		after, settled, err := c.pollTargetLocked(func(snap fclkSnapshot) bool {
+			return snap.performanceLevel == "auto"
+		})
 		if err != nil {
-			return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: verify FCLK auto mode: %w", err))
+			return c.failTargetLocked(before, fmt.Errorf("gpu: verify FCLK auto mode: %w", err))
 		}
-		if after.performanceLevel != "auto" {
-			return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: FCLK auto mode was not applied (level %q)", after.performanceLevel))
+		if !settled {
+			return c.failTargetLocked(before, fmt.Errorf("gpu: FCLK auto mode was not applied (level %q)", after.performanceLevel))
 		}
-		return after, nil, false
+		return after, nil, false, true
 	}
 
-	if before.performanceLevel == "manual" && before.activeIndex != nil && *before.activeIndex == targetIndex {
-		return before, nil, false
+	if c.pending == nil && before.performanceLevel == "manual" &&
+		before.activeIndex != nil && *before.activeIndex == targetIndex {
+		return before, nil, false, true
 	}
 
 	if before.performanceLevel != "manual" {
 		if err := c.writeFile(c.perfPath(), "manual\n"); err != nil {
-			return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: enable manual FCLK control: %w", err))
+			return c.failTargetLocked(before, fmt.Errorf("gpu: enable manual FCLK control: %w", err))
 		}
 	}
 	if err := c.writeFile(c.dpmPath(), strconv.Itoa(targetIndex)+"\n"); err != nil {
-		return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: select FCLK state %d: %w", targetIndex, err))
+		return c.failTargetLocked(before, fmt.Errorf("gpu: select FCLK state %d: %w", targetIndex, err))
 	}
 
-	after, err := readFCLKSnapshot(c.devicePath)
+	after, settled, err := c.pollTargetLocked(func(snap fclkSnapshot) bool {
+		return snap.performanceLevel == "manual" &&
+			snap.activeIndex != nil && *snap.activeIndex == targetIndex
+	})
 	if err != nil {
-		return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: verify FCLK state %d: %w", targetIndex, err))
+		return c.failTargetLocked(before, fmt.Errorf("gpu: verify FCLK state %d: %w", targetIndex, err))
 	}
-	if after.performanceLevel != "manual" || after.activeIndex == nil || *after.activeIndex != targetIndex {
-		return c.restoreAfterFailureLocked(before, fmt.Errorf("gpu: FCLK state %d was not applied (level %q, active %s)", targetIndex, after.performanceLevel, fclkActiveLabel(after)))
+	if after.performanceLevel != "manual" {
+		return c.failTargetLocked(before, fmt.Errorf("gpu: FCLK state %d was not applied (level %q, active %s)", targetIndex, after.performanceLevel, fclkActiveLabel(after)))
 	}
-	return after, nil, false
+	// The kernel write accepted the requested limits, but the star reports the
+	// measured clock and may need longer than the synchronous poll window to
+	// settle. Reconcile continues checking and reapplying without rolling back
+	// a valid request as an HTTP error.
+	return after, nil, false, settled
 }
 
 func (c *fclkController) writeRestoreLocked(before fclkSnapshot) error {
@@ -417,11 +471,13 @@ func (c *fclkController) restoreLocked(before fclkSnapshot) (fclkSnapshot, error
 	if err := c.writeRestoreLocked(before); err != nil {
 		return before, err
 	}
-	after, err := readFCLKSnapshot(c.devicePath)
+	after, settled, err := c.pollTargetLocked(func(snap fclkSnapshot) bool {
+		return fclkRestoreMatches(snap, before)
+	})
 	if err != nil {
 		return before, fmt.Errorf("gpu: verify FCLK restore: %w", err)
 	}
-	if !fclkRestoreMatches(after, before) {
+	if !settled {
 		return after, fmt.Errorf("gpu: FCLK restore was not applied (level %q, active %s)", after.performanceLevel, fclkActiveLabel(after))
 	}
 	return after, nil
@@ -476,7 +532,7 @@ func (c *fclkController) Reconcile() {
 	now := c.now()
 	if c.pending != nil {
 		if now.Sub(c.startedAt) < c.startupDelay && c.pendingMatchesConfiguredLocked() {
-			snap, err := readFCLKSnapshot(c.devicePath)
+			snap, err := c.readSnapshotLocked()
 			if err != nil {
 				c.recordReadErrorLocked(err, false, true)
 				c.logErrorLocked(err)
@@ -485,7 +541,7 @@ func (c *fclkController) Reconcile() {
 			c.recordLocked(snap, true, false, c.stats.LastError)
 			return
 		}
-		before, err := readFCLKSnapshot(c.devicePath)
+		before, err := c.readSnapshotLocked()
 		if err != nil {
 			c.recordReadErrorLocked(err, false, true)
 			c.logErrorLocked(err)
@@ -497,10 +553,16 @@ func (c *fclkController) Reconcile() {
 			c.logErrorLocked(err)
 			return
 		}
-		after, applyErr, _ := c.applyTargetLocked(before, c.pending.mode, targetIndex)
+		after, applyErr, _, settled := c.applyTargetLocked(before, c.pending.mode, targetIndex)
 		if applyErr != nil {
 			c.recordLocked(after, true, false, applyErr.Error())
 			c.logErrorLocked(applyErr)
+			return
+		}
+		if !settled {
+			waitErr := fclkInactiveError(targetIndex, after)
+			c.recordLocked(after, true, false, waitErr.Error())
+			c.logErrorLocked(waitErr)
 			return
 		}
 		c.mode = c.pending.mode
@@ -512,7 +574,7 @@ func (c *fclkController) Reconcile() {
 	}
 
 	if c.mode == "auto" {
-		snap, err := readFCLKSnapshot(c.devicePath)
+		snap, err := c.readSnapshotLocked()
 		if err != nil {
 			c.recordReadErrorLocked(err, false, false)
 			return
@@ -522,7 +584,7 @@ func (c *fclkController) Reconcile() {
 	}
 
 	if now.Sub(c.startedAt) < c.startupDelay {
-		snap, err := readFCLKSnapshot(c.devicePath)
+		snap, err := c.readSnapshotLocked()
 		if err != nil {
 			c.recordReadErrorLocked(err, true, false)
 			return
@@ -531,7 +593,7 @@ func (c *fclkController) Reconcile() {
 		return
 	}
 
-	before, err := readFCLKSnapshot(c.devicePath)
+	before, err := c.readSnapshotLocked()
 	if err != nil {
 		c.recordReadErrorLocked(err, false, true)
 		c.logErrorLocked(err)
@@ -544,10 +606,17 @@ func (c *fclkController) Reconcile() {
 		return
 	}
 
-	after, applyErr, _ := c.applyTargetLocked(before, c.mode, targetIndex)
+	after, applyErr, _, settled := c.applyTargetLocked(before, c.mode, targetIndex)
 	if applyErr != nil {
 		c.recordLocked(after, true, false, applyErr.Error())
 		c.logErrorLocked(applyErr)
+		return
+	}
+	if !settled {
+		c.setPendingLocked(c.mode, c.index)
+		waitErr := fclkInactiveError(targetIndex, after)
+		c.recordLocked(after, true, false, waitErr.Error())
+		c.logErrorLocked(waitErr)
 		return
 	}
 	c.recordLocked(after, true, false, "")
@@ -581,8 +650,8 @@ func (c *fclkController) GetStats() FCLKStats {
 }
 
 // Selection returns the effective target owned by the controller: a pending
-// failed change takes precedence until it succeeds or another target replaces
-// it.
+// target awaiting verification or rollback takes precedence until it is
+// confirmed or another target replaces it.
 func (c *fclkController) Selection() (string, *int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -592,8 +661,8 @@ func (c *fclkController) Selection() (string, *int) {
 	return c.mode, cloneInt(c.index)
 }
 
-// Retrying reports whether a failed change is still waiting for a verified
-// retry.
+// Retrying reports whether a target is awaiting verification or a verified
+// rollback retry.
 func (c *fclkController) Retrying() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

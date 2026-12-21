@@ -133,9 +133,16 @@ access to the file.
 startup. Setting `auto` through the API writes `power_dpm_force_performance_level=auto`.
 `highest` resolves the maximum numeric index from `pp_dpm_fclk` on every apply;
 `fixed` pins a specific index. The daemon writes `manual` first, writes only the
-selected index to `pp_dpm_fclk`, and verifies the active `*` entry by reading
-both files back. Other clock domains are not changed. A failed or unverified
-write restores the previous configuration and is not persisted.
+selected index to `pp_dpm_fclk`, and polls both files for up to two seconds for
+the active `*` entry. The star reports the currently measured FCLK, which can
+lag behind the limit accepted by the kernel. Other clock domains are not
+changed. A rejected write or wrong performance level restores the previous
+configuration, returns an error and is not persisted. If the write succeeds and
+the level is `manual` but the new clock has not become active within the poll
+window, the target is still persisted, remains `retrying` with `last_error` and
+is rechecked or reapplied on later polls until the read-back confirms it. If
+the driver never reports the target as active, this state remains degraded and
+the target is reasserted each poll rather than silently reported as healthy.
 
 After startup, non-auto selections wait 30 seconds before the first attempt, so
 early firmware rejection does not lose the workaround. Failed attempts retry on

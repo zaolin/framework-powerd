@@ -465,8 +465,13 @@ the IDs of its entities unless you disable that behaviour during the rename.
   if the previous state cannot be restored or the rollback cannot be confirmed,
   `last_error` is retained, `retrying` stays true while the target is retried,
   `monitors.gpu_fclk` reports `error` and the daemon health degrades until
-  read-back confirms the target. A verified rollback leaves the restored state
-  intact and clears the error on the next successful observation.
+  read-back confirms the target. An accepted write whose clock is still
+  transitioning is saved and shown as `retrying` with `last_error` instead of
+  producing a `400`; the select keeps the requested target while the frequency
+  sensor reports the still-active state. If the driver never reports the target
+  as active, the entity remains visibly degraded and the target is reasserted
+  on each poll. A verified rollback leaves the restored state intact and clears
+  the error on the next successful observation.
 - A fixed FCLK state is missing from the select or shows no current option:
   the DPM table changed (or the saved index no longer exists). Pick an available
   state or `auto`; the daemon deliberately does not substitute another state.

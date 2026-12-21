@@ -85,7 +85,6 @@ type GPUMonitor interface {
 	GetStats() gpu.Stats
 	SetFCLKMode(mode string, index *int) error
 	FCLKSelection() (string, *int)
-	FCLKRetrying() bool
 	FCLKHealth() string
 }
 
@@ -792,12 +791,6 @@ func (s *Server) HandleGPUFCLKMode(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := s.configStore.Update(payload); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		}
-		if s.gpuMonitor.FCLKRetrying() {
-			if err := s.gpuMonitor.SetFCLKMode(req.Mode, req.State); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
 		}
 	} else if err := s.gpuMonitor.SetFCLKMode(req.Mode, req.State); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

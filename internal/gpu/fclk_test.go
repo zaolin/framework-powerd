@@ -15,10 +15,14 @@ import (
 )
 
 type fclkFake struct {
-	device   string
-	writes   []string
-	failOn   map[int]error
-	ignoreOn map[int]bool
+	device           string
+	writes           []string
+	failOn           map[int]error
+	ignoreOn         map[int]bool
+	delayReads       int
+	pendingTarget    *int
+	sleeps           []time.Duration
+	resetPerfOnIndex bool
 }
 
 func newFCLKFake(t *testing.T, perf, table string) *fclkFake {
@@ -56,28 +60,54 @@ func (f *fclkFake) write(path, content string) error {
 		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-		for i, line := range lines {
-			parts := strings.SplitN(line, ":", 2)
-			if len(parts) != 2 {
-				continue
+		if f.resetPerfOnIndex {
+			if err := os.WriteFile(filepath.Join(f.device, fclkPerfFile), []byte("auto\n"), 0o644); err != nil {
+				return err
 			}
-			rest := strings.TrimSuffix(strings.TrimSpace(parts[1]), "*")
-			rest = strings.TrimSpace(rest)
-			star := ""
-			if idx, idxErr := strconv.Atoi(strings.TrimSpace(parts[0])); idxErr == nil && idx == target {
-				star = " *"
-			}
-			lines[i] = strings.TrimSpace(parts[0]) + ": " + rest + star
 		}
-		return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+		if f.delayReads > 0 {
+			f.pendingTarget = &target
+			return nil
+		}
+		return f.setStar(target)
 	default:
 		return errors.New("unexpected sysfs write: " + name)
 	}
+}
+
+func (f *fclkFake) setStar(target int) error {
+	path := filepath.Join(f.device, fclkDPMFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for i, line := range lines {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(parts[1]), "*"))
+		star := ""
+		if idx, idxErr := strconv.Atoi(strings.TrimSpace(parts[0])); idxErr == nil && idx == target {
+			star = " *"
+		}
+		lines[i] = strings.TrimSpace(parts[0]) + ": " + rest + star
+	}
+	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+func (f *fclkFake) read(path string) ([]byte, error) {
+	if filepath.Base(path) == fclkDPMFile && f.pendingTarget != nil && f.delayReads > 0 {
+		f.delayReads--
+		if f.delayReads == 0 {
+			if err := f.setStar(*f.pendingTarget); err != nil {
+				return nil, err
+			}
+			f.pendingTarget = nil
+		}
+	}
+	return os.ReadFile(path)
 }
 
 func fclkTestController(t *testing.T, fake *fclkFake, mode string, index *int) (*fclkController, *time.Time) {
@@ -86,7 +116,11 @@ func fclkTestController(t *testing.T, fake *fclkFake, mode string, index *int) (
 	c := newFCLKController(fake.device, mode, index)
 	c.now = func() time.Time { return now }
 	c.startedAt = now
+	c.readFile = fake.read
 	c.writeFile = fake.write
+	c.sleep = func(d time.Duration) {
+		fake.sleeps = append(fake.sleeps, d)
+	}
 	return c, &now
 }
 
@@ -342,24 +376,175 @@ func TestFCLKFailedSecondWriteRestoresPreviousMode(t *testing.T) {
 	}
 }
 
-func TestFCLKRejectedVerificationRestoresPreviousFixedState(t *testing.T) {
+func TestFCLKVerifiesDelayedClockTransition(t *testing.T) {
+	fake := newFCLKFake(t, "auto", "0: 400Mhz\n4: 1600Mhz *\n7: 2000Mhz\n")
+	fake.delayReads = 3
+	c, _ := fclkTestController(t, fake, "auto", nil)
+
+	if err := c.SetMode("fixed", intPointer(7)); err != nil {
+		t.Fatalf("SetMode rejected an accepted transition: %v", err)
+	}
+	stats := c.GetStats()
+	if stats.ConfiguredMode != "fixed" || stats.Retrying || stats.LastError != "" {
+		t.Fatalf("stats = %+v", stats)
+	}
+	assertActiveFCLK(t, stats, 7, 2000)
+	if len(fake.sleeps) != 2 || fake.sleeps[0] != fclkVerifyInterval {
+		t.Fatalf("verification waits = %v, want two %s polls", fake.sleeps, fclkVerifyInterval)
+	}
+}
+
+func TestFCLKAcceptedButInactiveStateStaysPending(t *testing.T) {
+	fake := newFCLKFake(t, "manual", "0: 400Mhz\n4: 1600Mhz *\n7: 2000Mhz\n")
+	fake.delayReads = 1000
+	c, now := fclkTestController(t, fake, "fixed", intPointer(4))
+
+	if err := c.SetMode("fixed", intPointer(7)); err != nil {
+		t.Fatalf("SetMode returned an HTTP-style failure for an accepted write: %v", err)
+	}
+	stats := c.GetStats()
+	if stats.ConfiguredMode != "fixed" || !stats.Retrying || stats.LastError == "" {
+		t.Fatalf("stats = %+v, want accepted target still pending", stats)
+	}
+	assertActiveFCLK(t, stats, 4, 1600)
+	if got := c.Health(); got != "error" {
+		t.Fatalf("health = %q, want error until state 7 becomes active", got)
+	}
+	if len(fake.sleeps) != int(fclkVerifyTimeout/fclkVerifyInterval) {
+		t.Fatalf("verification waits = %d, want %d", len(fake.sleeps), int(fclkVerifyTimeout/fclkVerifyInterval))
+	}
+
+	fake.delayReads = 1
+	fake.writes = nil
+	*now = now.Add(fclkStartupDelay)
+	c.Reconcile()
+	stats = c.GetStats()
+	if stats.Retrying || stats.LastError != "" {
+		t.Fatalf("stats after transition = %+v", stats)
+	}
+	assertActiveFCLK(t, stats, 7, 2000)
+	assertFCLKWriteOrder(t, fake, fclkDPMFile+"=7")
+}
+
+func TestFCLKLaggingPendingStateCanBeOverridden(t *testing.T) {
+	fake := newFCLKFake(t, "manual", "0: 400Mhz\n4: 1600Mhz *\n7: 2000Mhz\n")
+	fake.delayReads = 1000
+	c, _ := fclkTestController(t, fake, "fixed", intPointer(4))
+
+	if err := c.SetMode("fixed", intPointer(7)); err != nil {
+		t.Fatalf("SetMode fixed/7: %v", err)
+	}
+	if !c.Retrying() {
+		t.Fatal("accepted inactive state 7 was not left pending")
+	}
+
+	fake.writes = nil
+	if err := c.SetMode("fixed", intPointer(4)); err != nil {
+		t.Fatalf("SetMode fixed/4 while pending 7: %v", err)
+	}
+	assertFCLKWriteOrder(t, fake, fclkDPMFile+"=4")
+	stats := c.GetStats()
+	if stats.ConfiguredMode != "fixed" || stats.ConfiguredIndex == nil || *stats.ConfiguredIndex != 4 {
+		t.Fatalf("stats = %+v, want fixed/4", stats)
+	}
+	if stats.Retrying || stats.LastError != "" {
+		t.Fatalf("stats = %+v, want settled fixed/4", stats)
+	}
+	assertActiveFCLK(t, stats, 4, 1600)
+}
+
+func TestFCLKNormalReconcileKeepsAcceptedTargetPending(t *testing.T) {
+	fake := newFCLKFake(t, "manual", "0: 400Mhz\n4: 1600Mhz *\n7: 2000Mhz\n")
+	fake.delayReads = 1000
+	c, now := fclkTestController(t, fake, "fixed", intPointer(7))
+	*now = now.Add(fclkStartupDelay)
+
+	c.Reconcile()
+	stats := c.GetStats()
+	if !stats.Retrying || stats.LastError == "" {
+		t.Fatalf("normal reconcile stats = %+v, want pending target", stats)
+	}
+	assertActiveFCLK(t, stats, 4, 1600)
+	if got := c.Health(); got != "error" {
+		t.Fatalf("health = %q, want error", got)
+	}
+
+	fake.delayReads = 1
+	fake.writes = nil
+	*now = now.Add(5 * time.Second)
+	c.Reconcile()
+	assertFCLKWriteOrder(t, fake, fclkDPMFile+"=7")
+	stats = c.GetStats()
+	if stats.Retrying || stats.LastError != "" {
+		t.Fatalf("stats after retry = %+v", stats)
+	}
+	assertActiveFCLK(t, stats, 7, 2000)
+}
+
+func TestFCLKRejectedWritePreservesPendingTarget(t *testing.T) {
+	fake := newFCLKFake(t, "manual", "0: 400Mhz\n4: 1600Mhz *\n7: 2000Mhz\n")
+	fake.delayReads = 1000
+	c, _ := fclkTestController(t, fake, "fixed", intPointer(4))
+	if err := c.SetMode("fixed", intPointer(7)); err != nil {
+		t.Fatalf("SetMode fixed/7: %v", err)
+	}
+
+	fake.delayReads = 0
+	fake.pendingTarget = nil
+	fake.writes = nil
+	fake.failOn[1] = errors.New("state 4 rejected")
+	if err := c.SetMode("fixed", intPointer(4)); err == nil {
+		t.Fatal("rejected state 4 write succeeded")
+	}
+	stats := c.GetStats()
+	if !stats.Retrying || stats.LastError == "" {
+		t.Fatalf("stats = %+v, want preserved pending target", stats)
+	}
+	mode, index := c.Selection()
+	if mode != "fixed" || index == nil || *index != 7 {
+		t.Fatalf("selection = %q/%v, want pending fixed/7", mode, index)
+	}
+	assertActiveFCLK(t, stats, 4, 1600)
+}
+
+func TestFCLKNonManualLevelAfterTimeoutIsRejected(t *testing.T) {
+	fake := newFCLKFake(t, "auto", "0: 400Mhz *\n4: 1600Mhz\n7: 2000Mhz\n")
+	fake.resetPerfOnIndex = true
+	c, _ := fclkTestController(t, fake, "auto", nil)
+
+	if err := c.SetMode("fixed", intPointer(7)); err == nil {
+		t.Fatal("SetMode succeeded although manual level was lost")
+	}
+	stats := c.GetStats()
+	if stats.ConfiguredMode != "auto" || stats.Retrying || !strings.Contains(stats.LastError, "was not applied") {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if stats.PerformanceLevel != "auto" {
+		t.Fatalf("performance level = %q, want restored auto", stats.PerformanceLevel)
+	}
+}
+
+func TestFCLKRejectedVerificationStaysPending(t *testing.T) {
 	fake := newFCLKFake(t, "manual", "0: 400Mhz\n5: 1600Mhz *\n7: 2000Mhz\n")
 	// The index write reports success but the firmware leaves state 5 active.
 	fake.ignoreOn[1] = true
 	c, _ := fclkTestController(t, fake, "fixed", intPointer(5))
 
-	if err := c.SetMode("fixed", intPointer(7)); err == nil {
-		t.Fatal("SetMode succeeded without read-back verification")
+	if err := c.SetMode("fixed", intPointer(7)); err != nil {
+		t.Fatalf("SetMode failed instead of tracking an accepted but inactive target: %v", err)
 	}
 
 	stats := c.GetStats()
-	if stats.ConfiguredMode != "fixed" || stats.ConfiguredIndex == nil || *stats.ConfiguredIndex != 5 {
-		t.Fatalf("configured state changed after failed apply: %+v", stats)
+	if stats.ConfiguredMode != "fixed" || stats.ConfiguredIndex == nil || *stats.ConfiguredIndex != 7 {
+		t.Fatalf("configured state = %+v, want target fixed/7", stats)
 	}
-	if stats.PerformanceLevel != "manual" || stats.LastError == "" {
+	if !stats.Retrying || stats.PerformanceLevel != "manual" || stats.LastError == "" {
 		t.Fatalf("stats = %+v", stats)
 	}
 	assertActiveFCLK(t, stats, 5, 1600)
+	if got := c.Health(); got != "error" {
+		t.Fatalf("health = %q, want error while state 7 is not active", got)
+	}
 }
 
 func TestFCLKStartupDelayAndRetry(t *testing.T) {

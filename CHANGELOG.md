@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- FCLK changes no longer return `400` while the amdgpu driver transitions to
+  the requested state. The star in `pp_dpm_fclk` reports the measured clock and
+  can lag behind the accepted limit; read-back now polls briefly and an
+  accepted-but-inactive target stays saved with `retrying` and a clear error
+  until reconciliation confirms it.
+
 ## [1.13.0] - 2026-12-21
 
 ### Added

@@ -220,8 +220,8 @@ func (m *Monitor) FCLKSelection() (string, *int) {
 	return m.fclk.Selection()
 }
 
-// FCLKRetrying reports whether a failed FCLK change is awaiting a verified
-// retry.
+// FCLKRetrying reports whether an FCLK target is awaiting verification or a
+// verified rollback retry.
 func (m *Monitor) FCLKRetrying() bool {
 	return m.fclk.Retrying()
 }

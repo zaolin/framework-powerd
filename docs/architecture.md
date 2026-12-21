@@ -133,10 +133,11 @@ selection pins one state.
   active DPM state. A configured `highest` or `fixed` selection is first applied
   30 seconds after startup, retried on failed writes, and repaired on later polls
   if it drifts. `auto` is observed without startup writes. Writes change only the
-  performance level and `pp_dpm_fclk`, are verified by read-back, and restore the
-  previous state on failure. A change or restore that cannot be verified stays
-  pending, keeps health degraded and is retried on every poll until read-back
-  confirms it.
+  performance level and `pp_dpm_fclk`, and poll read-back for up to two seconds
+  because the active marker tracks the measured clock and can lag the accepted
+  limit. Rejected writes restore the previous state. An accepted target that is
+  still inactive stays pending, keeps health degraded and is retried on every
+  poll until read-back confirms it.
 - **SMART monitor** follows `smartd.service` in the journal, classifies failures
   and risk attributes, de-duplicates per device/category and persists sticky
   alerts to `alerts.json`. Journal failures are retried with backoff.

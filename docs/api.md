@@ -519,10 +519,13 @@ Response:
 
 Accepted modes are `auto`, `highest` and `fixed`. `state` is required only for
 `fixed` and must be a non-negative DPM index currently present in
-`pp_dpm_fclk`; `state: 0` is valid. The daemon verifies the sysfs read-back
-before atomically saving `gpu.fclk_mode` and `gpu.fclk_index`. A rejected write,
-missing state, unsupported GPU or disabled GPU monitor returns `400` and leaves
-the configuration unchanged; a missing GPU monitor returns `404`.
+`pp_dpm_fclk`; `state: 0` is valid. The daemon writes the limits and polls the
+sysfs read-back for up to two seconds before saving `gpu.fclk_mode` and
+`gpu.fclk_index`. The `*` marker reports the measured FCLK, so an accepted
+write whose clock is still transitioning is saved as `retrying` rather than
+reported as a failed request. A rejected write, missing state, unsupported GPU
+or disabled GPU monitor returns `400` and leaves the configuration unchanged; a
+missing GPU monitor returns `404`.
 
 ## `GET /config`
 
