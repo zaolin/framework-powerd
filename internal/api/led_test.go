@@ -147,7 +147,7 @@ func TestHandleStatusIncludesLED(t *testing.T) {
 }
 
 func TestHealthStatusLEDError(t *testing.T) {
-	if got := healthStatus("ok", 0, "", "ok", "ok", "ok", "ok", "disabled", "error"); got != "degraded" {
+	if got := healthStatus("ok", 0, "", "ok", "ok", "ok", "ok", "disabled", "error", "auto"); got != "degraded" {
 		t.Errorf("healthStatus() = %q, want degraded", got)
 	}
 }

@@ -152,6 +152,36 @@ func TestStorePendingRestartSurvivesHotUpdate(t *testing.T) {
 	}
 }
 
+func TestStoreUsesRollbackFuncOnWriteFailure(t *testing.T) {
+	store := storeTestConfig(t)
+	store.saveJSON = func(string, any, os.FileMode) error {
+		return errors.New("disk full")
+	}
+	applyCalls := 0
+	rollbackCalls := 0
+	var failed, target Config
+	store.SetApply(func(Config, Config) error {
+		applyCalls++
+		return nil
+	})
+	store.SetRollback(func(f, t Config) error {
+		rollbackCalls++
+		failed = f
+		target = t
+		return nil
+	})
+
+	if _, _, err := store.Update(json.RawMessage(`{"led":{"mode":"white"}}`)); err == nil {
+		t.Fatal("write failure must be returned")
+	}
+	if applyCalls != 1 || rollbackCalls != 1 {
+		t.Fatalf("apply calls = %d, rollback calls = %d, want 1/1", applyCalls, rollbackCalls)
+	}
+	if failed.LED.Mode != "white" || target.LED.Mode != "off" {
+		t.Fatalf("rollback args failed=%q target=%q, want white/off", failed.LED.Mode, target.LED.Mode)
+	}
+}
+
 func TestStoreApplyFailureRollsBack(t *testing.T) {
 	store := storeTestConfig(t)
 	calls := 0

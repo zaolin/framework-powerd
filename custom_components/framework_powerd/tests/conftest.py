@@ -54,7 +54,11 @@ def mock_coordinator():
                 "crit_err_log_entries": 10,
                 "max_media_errors": 0,
             },
-            "gpu": {"enabled": True, "poll_interval": "5s"},
+            "gpu": {
+                "enabled": True,
+                "poll_interval": "5s",
+                "fclk_mode": "auto",
+            },
             "npu": {"enabled": True, "poll_interval": "15s", "device": ""},
             "fan": {
                 "enabled": True,
@@ -340,6 +344,28 @@ def mock_coordinator():
             "cpu_temperature_celsius": 51,
             "temperature_celsius": 49,
             "power_watts": 9.0,
+            "fclk": {
+                "supported": True,
+                "configured_mode": "auto",
+                "performance_level": "auto",
+                "active_index": 0,
+                "active_frequency_mhz": 400,
+                "states": [
+                    {
+                        "index": 0,
+                        "frequency_mhz": 400,
+                        "active": True,
+                    },
+                    {
+                        "index": 7,
+                        "frequency_mhz": 2000,
+                        "active": False,
+                    },
+                ],
+                "pending": False,
+                "last_error": "",
+                "last_update": "2026-01-01T00:00:00Z",
+            },
         },
         "npu": {
             "present": True,

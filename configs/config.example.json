@@ -29,7 +29,8 @@
   },
   "gpu": {
     "enabled": true,
-    "poll_interval": "5s"
+    "poll_interval": "5s",
+    "fclk_mode": "auto"
   },
   "npu": {
     "enabled": false,

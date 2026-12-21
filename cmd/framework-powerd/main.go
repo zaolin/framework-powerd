@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -154,6 +155,9 @@ func runServer() {
 		if err := cfg.Pricing.Validate(); err != nil {
 			log.Fatalf("Invalid configuration: %v", err)
 		}
+	}
+	if err := cfg.GPU.Validate(); err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
 	}
 	if err := cfg.NPU.Validate(); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
@@ -536,8 +540,7 @@ func runServer() {
 	defer ledCancel()
 	ledDone := make(chan struct{})
 
-	configStore := config.NewStore(configPath, &persistedCfg)
-	configStore.SetApply(func(old, updated config.Config) error {
+	applyConfig := func(old, updated config.Config, rollback bool) error {
 		if old.Power.PlatformProfile != updated.Power.PlatformProfile {
 			pm.SetPlatformProfile(updated.Power.GetPlatformProfile())
 			if err := pm.ApplyPlatformProfile(); err != nil {
@@ -554,7 +557,35 @@ func runServer() {
 				return err
 			}
 		}
+		fclkIndexChanged := (old.GPU.FCLKIndex == nil) != (updated.GPU.FCLKIndex == nil) ||
+			(old.GPU.FCLKIndex != nil && *old.GPU.FCLKIndex != *updated.GPU.FCLKIndex)
+		fclkChanged := old.GPU.GetFCLKMode() != updated.GPU.GetFCLKMode() || fclkIndexChanged
+		if gpuMonitor == nil {
+			if fclkChanged {
+				return errors.New("GPU FCLK control is unavailable")
+			}
+			return nil
+		}
+		currentMode, currentIndex := gpuMonitor.FCLKSelection()
+		if rollback {
+			if !fclkRollbackNeeded(gpuMonitor.FCLKRetrying(), currentMode, currentIndex, updated.GPU) {
+				return nil
+			}
+			return gpuMonitor.SetFCLKModeRetry(updated.GPU.GetFCLKMode(), updated.GPU.FCLKIndex)
+		}
+		if !fclkTargetMatches(currentMode, currentIndex, updated.GPU) {
+			if err := gpuMonitor.SetFCLKMode(updated.GPU.GetFCLKMode(), updated.GPU.FCLKIndex); err != nil {
+				return err
+			}
+		}
 		return nil
+	}
+	configStore := config.NewStore(configPath, &persistedCfg)
+	configStore.SetApply(func(old, updated config.Config) error {
+		return applyConfig(old, updated, false)
+	})
+	configStore.SetRollback(func(failed, target config.Config) error {
+		return applyConfig(failed, target, true)
 	})
 
 	// Start API Server (S3+S8: dedicated mux, explicit timeouts, body limits)
@@ -584,6 +615,7 @@ func runServer() {
 	npuModeHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleNPUPowerMode))
 	fanHandler := apiServer.AuthMiddleware(apiServer.HandleFanStats)
 	fanModeHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleFanMode))
+	gpuFCLKModeHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleGPUFCLKMode))
 	networkHandler := apiServer.AuthMiddleware(apiServer.HandleNetworkStats)
 	ledStatsHandler := apiServer.AuthMiddleware(apiServer.HandleLEDStats)
 	ledModeHandler := apiServer.AuthMiddleware(apiServer.RateLimit(apiServer.HandleLEDMode))
@@ -610,6 +642,7 @@ func runServer() {
 	mux.HandleFunc("/npu/power-mode", npuModeHandler)
 	mux.HandleFunc("/fan/stats", fanHandler)
 	mux.HandleFunc("/fan/mode", fanModeHandler)
+	mux.HandleFunc("/gpu/fclk-mode", gpuFCLKModeHandler)
 	mux.HandleFunc("/network/stats", networkHandler)
 	mux.HandleFunc("/led/stats", ledStatsHandler)
 	mux.HandleFunc("/led/mode", ledModeHandler)
@@ -858,6 +891,25 @@ type powerDecision struct {
 	shouldResume  bool
 	shouldPerf    bool
 	shouldDefault bool
+}
+
+// fclkRollbackNeeded reports whether rollback must reapply the persisted
+// target. A verified matching selection is skipped so rollback cannot overwrite
+// an external manual setting that was restored.
+func fclkRollbackNeeded(retrying bool, mode string, index *int, target config.GPUConfig) bool {
+	return retrying || !fclkTargetMatches(mode, index, target)
+}
+
+// fclkTargetMatches reports whether the controller's verified selection matches
+// the requested FCLK configuration.
+func fclkTargetMatches(mode string, index *int, target config.GPUConfig) bool {
+	if mode != target.GetFCLKMode() {
+		return false
+	}
+	if mode != "fixed" {
+		return true
+	}
+	return index != nil && target.FCLKIndex != nil && *index == *target.FCLKIndex
 }
 
 // applyInitialState retries apply until it succeeds, a state transition sets a

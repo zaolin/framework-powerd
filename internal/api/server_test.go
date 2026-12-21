@@ -668,7 +668,7 @@ func TestHealthStatus(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := healthStatus(tc.turbostat, tc.uptime, tc.metricsErr, tc.llmHealth, tc.npuHealth, tc.fanHealth, tc.nvmeHealth, "disabled", "disabled"); got != tc.want {
+			if got := healthStatus(tc.turbostat, tc.uptime, tc.metricsErr, tc.llmHealth, tc.npuHealth, tc.fanHealth, tc.nvmeHealth, "disabled", "disabled", "auto"); got != tc.want {
 				t.Errorf("healthStatus() = %q, want %q", got, tc.want)
 			}
 		})
@@ -1069,11 +1069,11 @@ func TestHandleStatusIncludesNPU(t *testing.T) {
 }
 
 func TestHealthStatusFan(t *testing.T) {
-	if got := healthStatus("ok", time.Minute, "", "ok", "ok", "error", "disabled", "disabled", "disabled"); got != "degraded" {
+	if got := healthStatus("ok", time.Minute, "", "ok", "ok", "error", "disabled", "disabled", "disabled", "auto"); got != "degraded" {
 		t.Errorf("fan error: got %q, want degraded", got)
 	}
 	for _, mode := range []string{"auto", "curve", "unsupported", "waiting", "disabled"} {
-		if got := healthStatus("ok", time.Minute, "", "ok", "ok", mode, "disabled", "disabled", "disabled"); got != "ok" {
+		if got := healthStatus("ok", time.Minute, "", "ok", "ok", mode, "disabled", "disabled", "disabled", "auto"); got != "ok" {
 			t.Errorf("fan %s: got %q, want ok", mode, got)
 		}
 	}

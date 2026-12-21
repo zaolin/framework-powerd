@@ -68,6 +68,7 @@ async def async_setup_entry(
             GPUTTGFreeSensor(coord),
             GPUTTGUsageSensor(coord),
             GPUCPUUsageSensor(coord),
+            GPUFCLKFrequencySensor(coord),
             CPUTemperatureSensor(coord),
         ]
 
@@ -713,6 +714,51 @@ class GPUCPUUsageSensor(FrameworkEntity, SensorEntity):
     def native_value(self):
         gpu_data = self.coordinator.data.get("gpu", {})
         return round(gpu_data.get("cpu_usage_percent", 0), 1)
+
+
+class GPUFCLKFrequencySensor(GPUSensorBase):
+    """Active GPU Data Fabric clock and FCLK control diagnostics."""
+
+    _attr_name = "FCLK Frequency"
+    _attr_unique_id = "gpu_fclk_frequency"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = UnitOfFrequency.MEGAHERTZ
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:memory"
+
+    @property
+    def _fclk(self):
+        return (self.coordinator.data.get("gpu") or {}).get("fclk") or {}
+
+    @property
+    def available(self):
+        return (
+            self.coordinator.last_update_success
+            and "gpu" in (self.coordinator.data or {})
+            and bool(self._fclk.get("supported"))
+        )
+
+    @property
+    def native_value(self):
+        if not self._fclk.get("supported"):
+            return None
+        return self._fclk.get("active_frequency_mhz")
+
+    @property
+    def extra_state_attributes(self):
+        fclk = self._fclk
+        return {
+            "supported": bool(fclk.get("supported")),
+            "configured_mode": fclk.get("configured_mode"),
+            "configured_index": fclk.get("configured_index"),
+            "performance_level": fclk.get("performance_level"),
+            "active_index": fclk.get("active_index"),
+            "active_frequency_mhz": fclk.get("active_frequency_mhz"),
+            "states": fclk.get("states") or [],
+            "pending": bool(fclk.get("pending")),
+            "retrying": bool(fclk.get("retrying")),
+            "last_error": fclk.get("last_error") or "",
+        }
 
 
 class CPUTemperatureSensor(FrameworkEntity, SensorEntity):

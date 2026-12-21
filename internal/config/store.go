@@ -14,12 +14,17 @@ import (
 // ApplyFunc applies hot-reloadable settings to the running daemon.
 type ApplyFunc func(old, new Config) error
 
+// RollbackFunc restores hot-reloadable settings after a failed apply or write.
+// It receives the failed new configuration and the persisted target.
+type RollbackFunc func(failed, target Config) error
+
 // Store owns the file-backed configuration and the pending restart state.
 type Store struct {
 	mu             sync.Mutex
 	path           string
 	cfg            Config
 	apply          ApplyFunc
+	rollback       RollbackFunc
 	saveJSON       func(string, any, os.FileMode) error
 	restartPending bool
 }
@@ -34,6 +39,23 @@ func (s *Store) SetApply(apply ApplyFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.apply = apply
+}
+
+// SetRollback registers a rollback applier. Without one, rollback uses apply.
+func (s *Store) SetRollback(rollback RollbackFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rollback = rollback
+}
+
+func (s *Store) rollbackConfig(failed, target Config) error {
+	if s.rollback != nil {
+		return s.rollback(failed, target)
+	}
+	if s.apply != nil {
+		return s.apply(failed, target)
+	}
+	return nil
 }
 
 // Get returns a deep copy of the file-backed configuration.
@@ -84,6 +106,9 @@ func (s *Store) Update(partial json.RawMessage) (Config, bool, error) {
 	if merged.Server.Address != base.Server.Address || merged.Server.Port != base.Server.Port {
 		return s.cfg.Clone(), false, fmt.Errorf("server.address and server.port are read-only through the API")
 	}
+	if merged.GPU.GetFCLKMode() != "fixed" {
+		merged.GPU.FCLKIndex = nil
+	}
 	if err := merged.Validate(); err != nil {
 		return s.cfg.Clone(), false, err
 	}
@@ -95,17 +120,15 @@ func (s *Store) Update(partial json.RawMessage) (Config, bool, error) {
 	}
 	if s.apply != nil {
 		if err := s.apply(s.cfg, merged); err != nil {
-			rollbackErr := s.apply(merged, s.cfg)
+			rollbackErr := s.rollbackConfig(merged, s.cfg)
 			s.restartPending = priorPending
 			return s.cfg.Clone(), s.restartPending, errors.Join(err, rollbackErr)
 		}
 	}
 	if err := s.saveJSON(s.path, &merged, 0o600); err != nil {
-		if s.apply != nil {
-			if rollbackErr := s.apply(merged, s.cfg); rollbackErr != nil {
-				s.restartPending = priorPending
-				return s.cfg.Clone(), s.restartPending, errors.Join(err, rollbackErr)
-			}
+		if rollbackErr := s.rollbackConfig(merged, s.cfg); rollbackErr != nil {
+			s.restartPending = priorPending
+			return s.cfg.Clone(), s.restartPending, errors.Join(err, rollbackErr)
 		}
 		s.restartPending = priorPending
 		return s.cfg.Clone(), s.restartPending, err

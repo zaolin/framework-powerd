@@ -75,8 +75,18 @@ type MonitorHealth struct {
 	NPU       string `json:"npu"`  // disabled | absent | ok | waiting | error
 	Fan       string `json:"fan"`  // disabled | unsupported | waiting | auto | curve | error
 	GPU       bool   `json:"gpu"`
-	Network   string `json:"network"` // disabled | waiting | ok | error
-	LED       string `json:"led"`     // disabled | unsupported | waiting | ok | error
+	GPUFCLK   string `json:"gpu_fclk"` // disabled | unsupported | waiting | auto | highest | fixed | error
+	Network   string `json:"network"`  // disabled | waiting | ok | error
+	LED       string `json:"led"`      // disabled | unsupported | waiting | ok | error
+}
+
+// GPUMonitor is the GPU telemetry and FCLK control surface used by the API.
+type GPUMonitor interface {
+	GetStats() gpu.Stats
+	SetFCLKMode(mode string, index *int) error
+	FCLKSelection() (string, *int)
+	FCLKRetrying() bool
+	FCLKHealth() string
 }
 
 // HealthResponse is the unauthenticated /healthz payload.
@@ -98,7 +108,7 @@ type Server struct {
 	smartdMonitor  *smartd.Monitor
 	nvmeMonitor    *nvme.Monitor
 	llmMonitor     *llm.Monitor
-	gpuMonitor     *gpu.Monitor
+	gpuMonitor     GPUMonitor
 	npuMonitor     *npu.Monitor
 	fanMonitor     *fan.Monitor
 	networkMonitor *netaudit.Monitor
@@ -116,7 +126,7 @@ type Server struct {
 }
 
 // NewServer creates a new API server
-func NewServer(pm *power.PowerManager, monitor *power.PowerMonitor, jwtSecret string, smartdMon *smartd.Monitor, nvmeMon *nvme.Monitor, llmMon *llm.Monitor, npuMon *npu.Monitor, fanMon *fan.Monitor, gpuMon *gpu.Monitor, sysInfo sysinfo.SystemInfo, networkMon *netaudit.Monitor, ledController *led.Controller) *Server {
+func NewServer(pm *power.PowerManager, monitor *power.PowerMonitor, jwtSecret string, smartdMon *smartd.Monitor, nvmeMon *nvme.Monitor, llmMon *llm.Monitor, npuMon *npu.Monitor, fanMon *fan.Monitor, gpuMon GPUMonitor, sysInfo sysinfo.SystemInfo, networkMon *netaudit.Monitor, ledController *led.Controller) *Server {
 	return &Server{
 		pm:             pm,
 		powerMonitor:   monitor,
@@ -418,7 +428,12 @@ func (s *Server) buildHealth(isIdle bool) HealthResponse {
 		ledHealth = s.ledController.Health()
 	}
 
-	status := healthStatus(turbostat, time.Since(s.startedAt), metrics.LastError, llmHealth, npuHealth, fanHealth, nvmeHealth, networkHealth, ledHealth)
+	gpuFCLKHealth := "disabled"
+	if s.gpuMonitor != nil {
+		gpuFCLKHealth = s.gpuMonitor.FCLKHealth()
+	}
+
+	status := healthStatus(turbostat, time.Since(s.startedAt), metrics.LastError, llmHealth, npuHealth, fanHealth, nvmeHealth, networkHealth, ledHealth, gpuFCLKHealth)
 
 	return HealthResponse{
 		Status:                status,
@@ -435,6 +450,7 @@ func (s *Server) buildHealth(isIdle bool) HealthResponse {
 			NPU:       npuHealth,
 			Fan:       fanHealth,
 			GPU:       s.gpuMonitor != nil,
+			GPUFCLK:   gpuFCLKHealth,
 			Network:   networkHealth,
 			LED:       ledHealth,
 		},
@@ -444,7 +460,7 @@ func (s *Server) buildHealth(isIdle bool) HealthResponse {
 
 // healthStatus derives the overall status from the individual monitors.
 // turbostat "waiting" is tolerated during the first 30 seconds of uptime.
-func healthStatus(turbostat string, uptime time.Duration, metricsErr, llmHealth, npuHealth, fanHealth, nvmeHealth, networkHealth, ledHealth string) string {
+func healthStatus(turbostat string, uptime time.Duration, metricsErr, llmHealth, npuHealth, fanHealth, nvmeHealth, networkHealth, ledHealth, gpuFCLKHealth string) string {
 	if turbostat == "stale" ||
 		(turbostat == "waiting" && uptime > 30*time.Second) ||
 		metricsErr != "" ||
@@ -453,6 +469,7 @@ func healthStatus(turbostat string, uptime time.Duration, metricsErr, llmHealth,
 		fanHealth == "error" ||
 		networkHealth == "error" ||
 		ledHealth == "error" ||
+		gpuFCLKHealth == "error" ||
 		(nvmeHealth != "disabled" && nvmeHealth != nvme.HealthOK) {
 		return "degraded"
 	}
@@ -716,6 +733,82 @@ func (s *Server) HandleLEDMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"mode": request.Mode})
+}
+
+// gpuFCLKModeRequest is the body of POST /gpu/fclk-mode.
+type gpuFCLKModeRequest struct {
+	Mode  string `json:"mode"`
+	State *int   `json:"state,omitempty"`
+}
+
+// HandleGPUFCLKMode selects auto, highest or a fixed FCLK DPM state. The
+// configuration store applies and verifies the hardware change before it
+// persists the selection.
+func (s *Server) HandleGPUFCLKMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.gpuMonitor == nil {
+		http.Error(w, "GPU monitor not enabled", http.StatusNotFound)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	var req gpuFCLKModeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	switch req.Mode {
+	case "auto", "highest":
+		if req.State != nil {
+			http.Error(w, "state is only valid with mode fixed", http.StatusBadRequest)
+			return
+		}
+	case "fixed":
+		if req.State == nil || *req.State < 0 {
+			http.Error(w, "a non-negative state is required with mode fixed", http.StatusBadRequest)
+			return
+		}
+	default:
+		http.Error(w, "mode must be auto, highest or fixed", http.StatusBadRequest)
+		return
+	}
+
+	if s.configStore != nil {
+		gpuPatch := map[string]any{
+			"fclk_mode":  req.Mode,
+			"fclk_index": nil,
+		}
+		if req.Mode == "fixed" {
+			gpuPatch["fclk_index"] = *req.State
+		}
+		payload, err := json.Marshal(map[string]any{"gpu": gpuPatch})
+		if err != nil {
+			http.Error(w, "Failed to encode configuration", http.StatusInternalServerError)
+			return
+		}
+		if _, _, err := s.configStore.Update(payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if s.gpuMonitor.FCLKRetrying() {
+			if err := s.gpuMonitor.SetFCLKMode(req.Mode, req.State); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+	} else if err := s.gpuMonitor.SetFCLKMode(req.Mode, req.State); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	response := map[string]any{"mode": req.Mode}
+	if req.Mode == "fixed" {
+		response["state"] = *req.State
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // HandleLLMStats returns LLM request accounting statistics.

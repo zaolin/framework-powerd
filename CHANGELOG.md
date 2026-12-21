@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- GPU Data Fabric clock control for Strix Halo GPU+NPU stability. `gpu.fclk_mode`
+  selects `auto`, `highest` or a persisted `fixed` DPM index through
+  `POST /gpu/fclk-mode` and Home Assistant's dynamic **FCLK Mode** select. Every
+  numeric state is listed with its MHz value; writes use the kernel's `manual`
+  plus `pp_dpm_fclk` sequence, are verified by read-back, restore the previous
+  state on failure and wait 30 seconds after boot before retrying. Failed
+  changes or restores stay pending and keep daemon health degraded until another
+  verified attempt succeeds. The **FCLK Frequency** diagnostic sensor reports
+  the active state, table and last error.
+
 ## [1.12.0] - 2026-12-08
 
 ### Changed

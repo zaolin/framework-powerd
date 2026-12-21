@@ -104,7 +104,7 @@ func TestHealthIncludesNetworkMonitor(t *testing.T) {
 }
 
 func TestHealthStatusNetworkError(t *testing.T) {
-	if got := healthStatus("ok", 0, "", "ok", "ok", "ok", "ok", "error", "disabled"); got != "degraded" {
+	if got := healthStatus("ok", 0, "", "ok", "ok", "ok", "ok", "error", "disabled", "auto"); got != "degraded" {
 		t.Errorf("healthStatus() = %q, want degraded", got)
 	}
 }

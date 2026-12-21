@@ -67,6 +67,9 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if err := c.GPU.Validate(); err != nil {
+		return err
+	}
 	if err := c.NPU.Validate(); err != nil {
 		return err
 	}
@@ -98,13 +101,16 @@ func (c *Config) Sanitized() Config {
 }
 
 // RestartRequired reports whether a change touches a setting that cannot be
-// applied live. Platform profile and fan/LED modes are hot-applied.
+// applied live. Platform profile, fan/LED modes and the GPU FCLK selection are
+// hot-applied.
 func (c *Config) RestartRequired(old Config) bool {
 	a := c.Clone()
 	b := old.Clone()
 	a.Power.PlatformProfile, b.Power.PlatformProfile = "", ""
 	a.Fan.Mode, b.Fan.Mode = "", ""
 	a.LED.Mode, b.LED.Mode = "", ""
+	a.GPU.FCLKMode, b.GPU.FCLKMode = "", ""
+	a.GPU.FCLKIndex, b.GPU.FCLKIndex = nil, nil
 	return !reflect.DeepEqual(a, b)
 }
 
@@ -287,10 +293,46 @@ func (n *NVMeConfig) Validate() error {
 	return nil
 }
 
-// GPUConfig contains GPU monitoring settings
+// GPUConfig contains GPU monitoring and FCLK control settings.
 type GPUConfig struct {
 	Enabled      bool   `json:"enabled"`
 	PollInterval string `json:"poll_interval"`
+	// FCLKMode is auto, highest or fixed.
+	FCLKMode string `json:"fclk_mode"`
+	// FCLKIndex is the fixed DPM index and is used only with FCLKMode=fixed.
+	FCLKIndex *int `json:"fclk_index,omitempty"`
+}
+
+// GetFCLKMode returns the configured FCLK selection, defaulting to auto.
+func (g GPUConfig) GetFCLKMode() string {
+	if g.FCLKMode == "" {
+		return "auto"
+	}
+	return g.FCLKMode
+}
+
+// Validate checks FCLK control settings. A non-auto FCLK mode requires the
+// GPU monitor to be enabled because it owns the sysfs control loop.
+func (g *GPUConfig) Validate() error {
+	mode := g.GetFCLKMode()
+	switch mode {
+	case "auto", "highest", "fixed":
+	default:
+		return fmt.Errorf("gpu.fclk_mode must be auto, highest or fixed, got %q", g.FCLKMode)
+	}
+	if g.FCLKIndex != nil && *g.FCLKIndex < 0 {
+		return fmt.Errorf("gpu.fclk_index must not be negative, got %d", *g.FCLKIndex)
+	}
+	if mode != "fixed" && g.FCLKIndex != nil {
+		return fmt.Errorf("gpu.fclk_index is only valid when gpu.fclk_mode is fixed")
+	}
+	if mode == "fixed" && g.FCLKIndex == nil {
+		return fmt.Errorf("gpu.fclk_index is required when gpu.fclk_mode is fixed")
+	}
+	if mode != "auto" && !g.Enabled {
+		return fmt.Errorf("gpu.fclk_mode %q requires gpu.enabled true", mode)
+	}
+	return nil
 }
 
 // NPUConfig contains AMD XDNA NPU monitoring settings.
@@ -714,6 +756,7 @@ func DefaultConfig() *Config {
 		GPU: GPUConfig{
 			Enabled:      false,
 			PollInterval: "5s",
+			FCLKMode:     "auto",
 		},
 		NPU: NPUConfig{
 			Enabled:      false,
@@ -806,6 +849,9 @@ func loadFromFile(path string, cfg *Config) (*Config, error) {
 
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
+	}
+	if cfg.GPU.GetFCLKMode() != "fixed" {
+		cfg.GPU.FCLKIndex = nil
 	}
 
 	return cfg, nil

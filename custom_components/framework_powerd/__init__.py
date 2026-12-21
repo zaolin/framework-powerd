@@ -266,6 +266,23 @@ class FrameworkPowerCoordinator(DataUpdateCoordinator):
         await self._async_post("/fan/mode", {"mode": mode})
         await self.async_request_refresh()
 
+    async def async_set_gpu_fclk_mode(self, mode: str, index=None) -> None:
+        """Set the GPU Data Fabric clock to auto, highest or a fixed state."""
+        if mode in ("auto", "highest"):
+            if index is not None:
+                raise HomeAssistantError("index is only valid with fixed FCLK mode")
+            payload = {"mode": mode}
+        elif mode == "fixed":
+            if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+                raise HomeAssistantError(
+                    "fixed FCLK mode requires a non-negative state"
+                )
+            payload = {"mode": mode, "state": index}
+        else:
+            raise HomeAssistantError(f"Unsupported FCLK mode: {mode}")
+        await self._async_post("/gpu/fclk-mode", payload)
+        await self.async_request_refresh()
+
     async def async_set_led_mode(self, mode: str) -> None:
         """Set the RGB keyboard effect: off, white or rainbow."""
         if mode not in LED_MODES:

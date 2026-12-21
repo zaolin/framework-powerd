@@ -15,8 +15,9 @@ valid token. Non-Bearer schemes are rejected.
 ## Rate limiting
 
 `POST /mode`, `POST /activity`, `POST /npu/power-mode`, `POST /fan/mode`,
-`POST /led/mode`, `PUT /config` and `POST /daemon/restart` allow **1
-request/second with a burst of 5** per client IP. Exceeding it returns
+`POST /gpu/fclk-mode`, `POST /led/mode`, `PUT /config` and
+`POST /daemon/restart` allow **1 request/second with a burst of 5** per client
+IP. Exceeding it returns
 `429 Too Many Requests`.
 
 All JSON responses set `Cache-Control: no-store`.
@@ -46,6 +47,7 @@ curl http://localhost:8080/healthz
     "npu": "ok",
     "fan": "curve",
     "gpu": true,
+    "gpu_fclk": "auto",
     "network": "ok",
     "led": "disabled"
   },
@@ -77,6 +79,10 @@ curl http://localhost:8080/healthz
 - `monitors.led` is `disabled`, `unsupported`, `waiting`, `ok` or `error`.
   `off` reports `disabled`; missing `framework_tool` reports `unsupported`
   without degrading the daemon.
+- `monitors.gpu_fclk` is `disabled`, `unsupported`, `waiting`, `auto`,
+  `highest`, `fixed` or `error`. `waiting` is the startup delay before a pinned
+  mode is applied; `unsupported` does not degrade the daemon, while `error`
+  does.
 - `last_error` is omitted while persistence is healthy.
 
 ## `GET /status`
@@ -131,6 +137,18 @@ Full daemon state. Requires auth.
     "cpu_temperature_celsius": 51,
     "temperature_celsius": 49,
     "power_watts": 9.0,
+    "fclk": {
+      "supported": true,
+      "configured_mode": "auto",
+      "performance_level": "auto",
+      "active_index": 0,
+      "active_frequency_mhz": 400,
+      "states": [
+        {"index": 0, "frequency_mhz": 400, "active": true},
+        {"index": 7, "frequency_mhz": 2000, "active": false}
+      ],
+      "last_update": "2026-10-19T14:30:00Z"
+    },
     "last_update": "2026-10-19T14:30:00Z"
   },
   "nvme": {
@@ -192,6 +210,12 @@ Notes:
 - `gpu.cpu_temperature_celsius` is the CPU die temperature from `k10temp`;
   the field is omitted when no `k10temp` sensor is available.
   `gpu.temperature_celsius` is the GPU edge temperature.
+- `gpu.fclk` carries the configured mode, fixed index when applicable, observed
+  performance level, active DPM state and frequency, available numeric states,
+  startup `pending` flag, `retrying` while a failed change or restore cannot be
+  confirmed and is still being reconciled, and `last_error`. `active_frequency_mhz` is also populated
+  for an active deep-sleep `S:` entry, where `active_index` is omitted.
+  `supported` is false when the GPU does not expose both FCLK sysfs files.
 - `power.current.estimated_total_watts` includes peripheral estimates and VRM
   correction. `cor_watt` is a subset of `pkg_watt` and is not added again.
 - `memory.used_bytes = total - available`; `free_bytes` is literal `MemFree`.
@@ -475,6 +499,31 @@ curl -X POST http://localhost:8080/led/mode \
 Accepted values are `off`, `white` and `rainbow`. White is a static inspection mode; rainbow interpolates RGB values between the eight palette colors so movement is smooth rather than stepped. Off performs no startup
 writes and shutdown turns the LEDs off. A missing `framework_tool` returns 400.
 
+## `POST /gpu/fclk-mode`
+
+Selects automatic, highest or a fixed Data Fabric clock state. Requires auth and
+is rate limited.
+
+```bash
+curl -X POST http://localhost:8080/gpu/fclk-mode \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"fixed","state":7}'
+```
+
+Response:
+
+```json
+{"mode":"fixed","state":7}
+```
+
+Accepted modes are `auto`, `highest` and `fixed`. `state` is required only for
+`fixed` and must be a non-negative DPM index currently present in
+`pp_dpm_fclk`; `state: 0` is valid. The daemon verifies the sysfs read-back
+before atomically saving `gpu.fclk_mode` and `gpu.fclk_index`. A rejected write,
+missing state, unsupported GPU or disabled GPU monitor returns `400` and leaves
+the configuration unchanged; a missing GPU monitor returns `404`.
+
 ## `GET /config`
 
 Returns the sanitized file-backed daemon configuration. Requires auth.
@@ -517,7 +566,9 @@ abbreviated:
 ```
 
 `server.jwt_secret`, `server.address` and `server.port` are read-only through
-this API. The platform profile, fan mode and LED mode are applied live.
+this API. The platform profile, fan mode, LED mode and GPU FCLK selection
+(`gpu.fclk_mode` plus `gpu.fclk_index`) are applied live. Switching to `auto` or
+`highest` clears any stored index, so a later `fixed` change must name a state.
 Other changes are persisted and report `restart_required: true`.
 
 ## `POST /daemon/restart`

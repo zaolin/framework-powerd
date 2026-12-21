@@ -13,7 +13,7 @@ A Go daemon to automatically manage power profiles on the **Framework Desktop**,
 - **Idle Detection**: Monitors raw input activity (default 5-minute timeout). Support for **Joystick Deadzones** and **Event Deduplication** to prevent drift.
 - **Game Pausing**: Recursively pauses the entire process tree of a Steam game (including Proton/Wine wrappers) when idle. **Syncs state** on startup to prevent conflicts.
 - **Steam Remote Play Detection**: Detects virtual input devices from Remote Play (specifically `js` interfaces) to keep the system active.
-- **GPU and CPU Monitoring**: Tracks AMD GPU metrics via sysfs (VRAM, GTT, temperature, power), CPU usage via `/proc/stat` and the CPU die temperature from `k10temp`.
+- **GPU and CPU Monitoring**: Tracks AMD GPU metrics via sysfs (VRAM, GTT, temperature, power), CPU usage via `/proc/stat` and the CPU die temperature from `k10temp`. Optional opt-in FCLK control selects `auto`, the highest state or any individual DPM state with MHz, persists across reboots and verifies every write.
 - **NPU Monitoring**: Reads AMD XDNA telemetry through the accel DRM interface: NPU power, per-column AIE utilization, clocks, TOPs, hardware contexts with owning PIDs, firmware, and a switchable power mode.
 - **EC Fan Control**: Drives the Framework EC fan with a temperature curve: a steady 50 % baseline, a ramp from 75 to 90 °C, hysteresis and a systemd fallback that hands the fan back to the EC when the daemon stops.
 - **RGB Keyboard LEDs**: Off by default; static white for chassis inspection and a smoothly interpolated moving rainbow, with API and Home Assistant control through `framework_tool`.
@@ -22,7 +22,7 @@ A Go daemon to automatically manage power profiles on the **Framework Desktop**,
 - **Network Audit**: Automatically inventories listening ports, owning processes, systemd units, Docker/Podman containers and local firewall rules, with one Home Assistant entity per discovered service, without a configured port list or active scans.
 - **Storage Notifications**: Home Assistant persistent notifications and optional `notify_service` calls for new SMART/NVMe warnings.
 - **LLM Request Accounting**: Attributes LLM API requests to client IPs and IP groups by reading a Caddy access log in front of `llama-server`, with per-day request shares, energy and cost estimates.
-- **HA Controls**: Selects for performance/powersave, NPU power mode and fan mode, a button to reset the idle timer, and `framework_powerd.*` services for automations.
+- **HA Controls**: Selects for performance/powersave, GPU FCLK mode with dynamic MHz states, NPU power mode and fan mode, a button to reset the idle timer, and `framework_powerd.*` services for automations.
 - **Daemon Health**: `/status.health` and a diagnostic HA sensor expose turbostat, NVMe, metrics persistence and overall daemon status.
 - **Persistent Energy Metrics**: 24h, 7d and lifetime energy aggregates survive daemon restarts (atomic JSON state file).
 - **Health Endpoint**: Unauthenticated `/healthz` with monitor and persistence status for systemd/monitoring probes.
@@ -77,7 +77,7 @@ The component diagram, monitor lifecycle and persistence internals are in
 
 ## Power State Flow
 
-The daemon pins the selected ACPI platform profile — **performance** by default, configurable as **balanced** — through `powerprofilesctl`. It also re-asserts CPU EPP **balance_performance** and scaling governor **powersave**. The profile only raises the power ceiling; GPU DPM remains on `auto`, so GPU GFXOFF and deep idle states stay available. The scx scheduler (`scx_lavd`) is pinned to **gaming** mode.
+The daemon pins the selected ACPI platform profile — **performance** by default, configurable as **balanced** — through `powerprofilesctl`. It also re-asserts CPU EPP **balance_performance** and scaling governor **powersave**. The profile only raises the power ceiling; GPU DPM remains on `auto` by default, so GPU GFXOFF and deep idle states stay available. Opt-in FCLK control can pin the fabric clock when needed. The scx scheduler (`scx_lavd`) is pinned to **gaming** mode.
 
 What *does* switch with idle detection is the secondary tuning layer:
 

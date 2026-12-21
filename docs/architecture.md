@@ -12,7 +12,7 @@ services).
 | `internal/monitor` | Raw input watching, joystick deadzones, hotplug via fsnotify, idle timer. |
 | `internal/detector` | Steam game detection and Steam Remote Play virtual devices. |
 | `internal/power` | Power profile pinning, tunables, process pauser, turbostat, energy aggregation, metrics persistence. |
-| `internal/gpu` | AMD GPU sysfs metrics (VRAM/GTT/temperature/power), CPU usage and CPU die temperature. |
+| `internal/gpu` | AMD GPU sysfs metrics (VRAM/GTT/temperature/power), CPU usage, CPU die temperature and FCLK mode control. |
 | `internal/nvme` | Direct NVMe SMART polling (`nvme smart-log` / `smartctl`) and threshold evaluation. |
 | `internal/smartd` | smartd journald alerts, sticky alert state and persistence. |
 | `internal/llm` | Caddy access-log tailing, per-IP/group request accounting, energy and cost estimates. |
@@ -96,10 +96,11 @@ manager's own lock; they are not serialized with a reconciliation, so a manual
 The API exposes `/status` (including a `health` block and `tunable_mode`),
 `/healthz`, `/mode`, `/activity`, `/smartd/stats`, `/nvme/stats`, `/llm/stats`,
 `/npu/stats`, `/fan/stats`, `/network/stats`, `/led/stats` and `/config`, plus
-`POST /npu/power-mode`, `POST /fan/mode`, `POST /led/mode` and
-`POST /daemon/restart`. The Home Assistant integration polls `/status`, creates
-notifications from SMART/NVMe warnings, and can call `/mode`, `/activity`,
-`/npu/power-mode` and `/fan/mode` through its selects, button and services.
+`POST /npu/power-mode`, `POST /fan/mode`, `POST /gpu/fclk-mode`,
+`POST /led/mode` and `POST /daemon/restart`. The Home Assistant integration polls
+`/status`, creates notifications from SMART/NVMe warnings, and can call `/mode`,
+`/activity`, `/npu/power-mode`, `/fan/mode` and `/gpu/fclk-mode` through its
+selects, button and services.
 Entities are grouped into sub-devices under the daemon device; see
 [Home Assistant entities](home_assistant.md).
 
@@ -115,7 +116,8 @@ Priority:
 The ACPI platform profile (`performance` by default, configurable as `balanced`),
 EPP `balance_performance` and governor `powersave` are pinned and re-asserted;
 they do not flip with idle. Only the secondary tunables (PCIe ASPM, USB/audio
-power management) change. GPU DPM stays on `auto`.
+power management) change. GPU DPM stays on `auto` unless the opt-in FCLK
+selection pins one state.
 
 ## Monitor lifecycle
 
@@ -127,7 +129,14 @@ power management) change. GPU DPM stays on `auto`.
   (1 s → 30 s). A missing binary disables CPU power monitoring permanently. A
   restart resets the energy clock so the outage is not charged to an hour.
 - **GPU monitor** polls sysfs every `gpu.poll_interval` (default 5 s) and derives
-  VRAM/GTT free bytes and usage percentages.
+  VRAM/GTT free bytes and usage percentages. It also reads the FCLK table and
+  active DPM state. A configured `highest` or `fixed` selection is first applied
+  30 seconds after startup, retried on failed writes, and repaired on later polls
+  if it drifts. `auto` is observed without startup writes. Writes change only the
+  performance level and `pp_dpm_fclk`, are verified by read-back, and restore the
+  previous state on failure. A change or restore that cannot be verified stays
+  pending, keeps health degraded and is retried on every poll until read-back
+  confirms it.
 - **SMART monitor** follows `smartd.service` in the journal, classifies failures
   and risk attributes, de-duplicates per device/category and persists sticky
   alerts to `alerts.json`. Journal failures are retried with backoff.

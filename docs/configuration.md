@@ -124,8 +124,26 @@ access to the file.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `false` | Enable AMD GPU sysfs monitoring. |
-| `poll_interval` | duration | `5s` | Poll interval for GPU/CPU metrics. |
+| `enabled` | bool | `false` | Enable AMD GPU sysfs monitoring and FCLK control. |
+| `poll_interval` | duration | `5s` | Poll interval for GPU/CPU metrics and FCLK reconciliation. |
+| `fclk_mode` | string | `auto` | `auto`, `highest` or `fixed`. A non-auto mode requires `enabled: true`. |
+| `fclk_index` | int | unset | DPM index to pin. Required when `fclk_mode` is `fixed`; cleared in `auto`/`highest`. |
+
+`auto` observes the driver-selected Data Fabric clock without writing on
+startup. Setting `auto` through the API writes `power_dpm_force_performance_level=auto`.
+`highest` resolves the maximum numeric index from `pp_dpm_fclk` on every apply;
+`fixed` pins a specific index. The daemon writes `manual` first, writes only the
+selected index to `pp_dpm_fclk`, and verifies the active `*` entry by reading
+both files back. Other clock domains are not changed. A failed or unverified
+write restores the previous configuration and is not persisted.
+
+After startup, non-auto selections wait 30 seconds before the first attempt, so
+early firmware rejection does not lose the workaround. Failed attempts retry on
+GPU polls and drift from the selected state is repaired. A fixed index that
+disappears after a firmware update is reported as an error rather than replaced.
+Pinning FCLK raises idle power slightly. It is a workaround for the Strix Halo
+GPU+NPU Data Fabric sync-flood issue, not a guarantee: current BIOS/PMFW releases
+may contain the underlying fix, and some systems still fail with FCLK held.
 
 ### `npu`
 

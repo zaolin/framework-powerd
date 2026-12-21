@@ -24,6 +24,7 @@ type Monitor struct {
 	stats        Stats
 	cpuStats     CPUStats
 	lastCPUCheck time.Time
+	fclk         *fclkController
 }
 
 func NewMonitor(cfg config.GPUConfig) (*Monitor, error) {
@@ -44,12 +45,14 @@ func NewMonitor(cfg config.GPUConfig) (*Monitor, error) {
 		}
 	}
 
+	fclk := newFCLKController(devicePath, cfg.GetFCLKMode(), cfg.FCLKIndex)
 	return &Monitor{
 		devicePath:   devicePath,
 		hwmonPath:    hwmonPath,
 		cpuHwmonPath: findHwmonByName("/sys/class/hwmon", "k10temp"),
 		pollInterval: pollInterval,
-		stats:        Stats{},
+		stats:        Stats{FCLK: fclk.GetStats()},
+		fclk:         fclk,
 	}, nil
 }
 
@@ -156,6 +159,8 @@ func deriveUsage(used, total int64) (free int64, percent float64) {
 }
 
 func (m *Monitor) updateStats() error {
+	m.fclk.Reconcile()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -180,9 +185,50 @@ func (m *Monitor) updateStats() error {
 	}
 
 	m.stats.CPUUsagePercent = m.calculateCPUUsageLocked()
+	m.stats.FCLK = m.fclk.GetStats()
 	m.stats.LastUpdate = time.Now()
 
 	return nil
+}
+
+// SetFCLKMode changes the Data Fabric clock selection and verifies it against
+// sysfs before returning. The cached status is updated even on failure so the
+// next /status poll immediately reflects the observed state and error.
+func (m *Monitor) SetFCLKMode(mode string, index *int) error {
+	err := m.fclk.SetMode(mode, index)
+	m.cacheFCLKStats()
+	return err
+}
+
+// SetFCLKModeRetry applies a rollback target and keeps it pending even when
+// the immediate restore succeeded.
+func (m *Monitor) SetFCLKModeRetry(mode string, index *int) error {
+	err := m.fclk.SetModeRetry(mode, index)
+	m.cacheFCLKStats()
+	return err
+}
+
+func (m *Monitor) cacheFCLKStats() {
+	m.mu.Lock()
+	m.stats.FCLK = m.fclk.GetStats()
+	m.mu.Unlock()
+}
+
+// FCLKSelection returns the mode and fixed index currently owned by the
+// monitor. It lets configuration rollback skip a redundant hardware write.
+func (m *Monitor) FCLKSelection() (string, *int) {
+	return m.fclk.Selection()
+}
+
+// FCLKRetrying reports whether a failed FCLK change is awaiting a verified
+// retry.
+func (m *Monitor) FCLKRetrying() bool {
+	return m.fclk.Retrying()
+}
+
+// FCLKHealth reports the short FCLK control state for /healthz.
+func (m *Monitor) FCLKHealth() string {
+	return m.fclk.Health()
 }
 
 func (m *Monitor) readSysfsFile(path string) int64 {

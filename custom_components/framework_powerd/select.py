@@ -2,6 +2,7 @@
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -24,6 +25,7 @@ async def async_setup_entry(
             FrameworkPowerNpuPowerModeSelect(coordinator),
             FrameworkPowerFanModeSelect(coordinator),
             FrameworkPowerLedModeSelect(coordinator),
+            FrameworkPowerGpuFclkModeSelect(coordinator),
             FrameworkPowerPlatformProfileSelect(coordinator),
         ]
     )
@@ -140,6 +142,78 @@ class FrameworkPowerLedModeSelect(FrameworkEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_set_led_mode(option)
+
+
+class FrameworkPowerGpuFclkModeSelect(FrameworkEntity, SelectEntity):
+    """Select auto, the highest FCLK state or one specific DPM state."""
+
+    device_key = "gpu"
+    device_name = "GPU"
+    device_model = "AMD GPU"
+    _attr_name = "FCLK Mode"
+    _attr_unique_id = "gpu_fclk_mode_select"
+    _attr_icon = "mdi:memory"
+
+    @property
+    def _fclk(self):
+        return ((self.coordinator.data or {}).get("gpu") or {}).get("fclk") or {}
+
+    def _option_map(self):
+        options = {"auto": ("auto", None)}
+        if not self._fclk.get("supported"):
+            return options
+
+        states = {}
+        for state in self._fclk.get("states") or []:
+            index = state.get("index")
+            frequency = state.get("frequency_mhz")
+            if (
+                isinstance(index, int)
+                and not isinstance(index, bool)
+                and index >= 0
+                and isinstance(frequency, int)
+                and not isinstance(frequency, bool)
+                and frequency >= 0
+            ):
+                states[index] = frequency
+        if not states:
+            return options
+
+        highest_index = max(states)
+        options[f"highest ({states[highest_index]} MHz)"] = ("highest", None)
+        for index in sorted(states):
+            options[f"state {index} ({states[index]} MHz)"] = ("fixed", index)
+        return options
+
+    @property
+    def available(self):
+        return (
+            self.coordinator.last_update_success
+            and "gpu" in (self.coordinator.data or {})
+            and bool(self._fclk.get("supported"))
+        )
+
+    @property
+    def options(self):
+        return list(self._option_map())
+
+    @property
+    def current_option(self):
+        mode = self._fclk.get("configured_mode")
+        configured_index = self._fclk.get("configured_index")
+        for label, (candidate_mode, index) in self._option_map().items():
+            if mode != candidate_mode:
+                continue
+            if mode != "fixed" or configured_index == index:
+                return label
+        return None
+
+    async def async_select_option(self, option: str) -> None:
+        action = self._option_map().get(option)
+        if action is None:
+            raise HomeAssistantError(f"Unsupported FCLK option: {option}")
+        mode, index = action
+        await self.coordinator.async_set_gpu_fclk_mode(mode, index)
 
 
 class FrameworkPowerPlatformProfileSelect(FrameworkEntity, SelectEntity):

@@ -15,7 +15,30 @@ type Stats struct {
 	CPUTemperatureC int       `json:"cpu_temperature_celsius,omitempty"`
 	TemperatureC    int       `json:"temperature_celsius"`
 	PowerWatts      float64   `json:"power_watts"`
+	FCLK            FCLKStats `json:"fclk"`
 	LastUpdate      time.Time `json:"last_update"`
+}
+
+// FCLKState is one numeric Data Fabric clock DPM level.
+type FCLKState struct {
+	Index        int  `json:"index"`
+	FrequencyMHz int  `json:"frequency_mhz"`
+	Active       bool `json:"active"`
+}
+
+// FCLKStats describes the desired and observed Data Fabric clock state.
+type FCLKStats struct {
+	Supported          bool        `json:"supported"`
+	ConfiguredMode     string      `json:"configured_mode"`
+	ConfiguredIndex    *int        `json:"configured_index,omitempty"`
+	PerformanceLevel   string      `json:"performance_level,omitempty"`
+	ActiveIndex        *int        `json:"active_index,omitempty"`
+	ActiveFrequencyMHz *int        `json:"active_frequency_mhz,omitempty"`
+	States             []FCLKState `json:"states,omitempty"`
+	Pending            bool        `json:"pending,omitempty"`
+	Retrying           bool        `json:"retrying,omitempty"`
+	LastError          string      `json:"last_error,omitempty"`
+	LastUpdate         time.Time   `json:"last_update"`
 }
 
 type CPUStats struct {

@@ -467,6 +467,59 @@ func TestApplyInitialState_StopsWhenWaitIsInterrupted(t *testing.T) {
 	}
 }
 
+func TestFCLKTargetMatches(t *testing.T) {
+	zero := 0
+	seven := 7
+	otherSeven := 7
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		index  *int
+		target config.GPUConfig
+		want   bool
+	}{
+		{"auto", "auto", nil, config.GPUConfig{FCLKMode: "auto"}, true},
+		{"auto ignores stale index", "auto", nil, config.GPUConfig{FCLKMode: "auto", FCLKIndex: &seven}, true},
+		{"highest", "highest", nil, config.GPUConfig{FCLKMode: "highest"}, true},
+		{"fixed zero", "fixed", &zero, config.GPUConfig{FCLKMode: "fixed", FCLKIndex: &zero}, true},
+		{"fixed seven", "fixed", &seven, config.GPUConfig{FCLKMode: "fixed", FCLKIndex: &otherSeven}, true},
+		{"fixed different", "fixed", &zero, config.GPUConfig{FCLKMode: "fixed", FCLKIndex: &seven}, false},
+		{"fixed missing target", "fixed", &zero, config.GPUConfig{FCLKMode: "fixed"}, false},
+		{"mode changed", "auto", nil, config.GPUConfig{FCLKMode: "highest"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fclkTargetMatches(tc.mode, tc.index, tc.target); got != tc.want {
+				t.Fatalf("fclkTargetMatches() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFCLKRollbackNeeded(t *testing.T) {
+	zero := 0
+	seven := 7
+	for _, tc := range []struct {
+		name     string
+		retrying bool
+		mode     string
+		index    *int
+		target   config.GPUConfig
+		want     bool
+	}{
+		{"verified target matches", false, "auto", nil, config.GPUConfig{FCLKMode: "auto"}, false},
+		{"pending target forces retry", true, "auto", nil, config.GPUConfig{FCLKMode: "auto"}, true},
+		{"verified mode differs", false, "fixed", &seven, config.GPUConfig{FCLKMode: "auto"}, true},
+		{"fixed index differs", false, "fixed", &zero, config.GPUConfig{FCLKMode: "fixed", FCLKIndex: &seven}, true},
+		{"fixed index matches", false, "fixed", &seven, config.GPUConfig{FCLKMode: "fixed", FCLKIndex: &seven}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fclkRollbackNeeded(tc.retrying, tc.mode, tc.index, tc.target); got != tc.want {
+				t.Fatalf("fclkRollbackNeeded() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func systemdDirectives(data []byte) map[string][]string {
 	// Join continuation lines before splitting, so a wrapped directive cannot
 	// hide a dependency from the test.

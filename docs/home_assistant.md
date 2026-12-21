@@ -92,7 +92,9 @@ the daemon version as `sw_version`.
 
 ### GPU
 
-Only present when `gpu.enabled` is true.
+Telemetry entities are only present when `gpu.enabled` is true. The **FCLK
+Mode** select is registered like the other component selects and stays
+unavailable while GPU monitoring is disabled or FCLK control is unsupported.
 
 | Entity | Unit | Source |
 |---|---|---|
@@ -106,6 +108,33 @@ Only present when `gpu.enabled` is true.
 | GTT Total | GiB (diagnostic) | `gpu.gtt_total_bytes` |
 | GTT Free | GiB (diagnostic) | `gpu.gtt_free_bytes` |
 | GTT Usage | % | `gpu.gtt_used_percent` |
+| FCLK Mode | select | `gpu.fclk` via `/gpu/fclk-mode` |
+| FCLK Frequency | MHz (diagnostic) | `gpu.fclk.active_frequency_mhz` |
+
+**FCLK Mode** is built from the numeric `pp_dpm_fclk` table and exposes:
+
+- `auto`,
+- `highest (<top MHz>)`, which follows the highest index if the table changes,
+- `state <index> (<MHz>)` for every individual numeric DPM state.
+
+The labels are generated on each update; duplicate frequencies remain distinct
+through their index, and deep-sleep `S:` entries are not selectable. `state 0` is
+valid. The selection is persisted as `gpu.fclk_mode`/`gpu.fclk_index`, applied
+immediately and verified by the daemon before the select reports success.
+
+**FCLK Frequency** shows the active frequency and carries the configured mode
+and index, observed `power_dpm_force_performance_level`, active index, complete
+state table, startup `pending` flag, `retrying` flag and `last_error` as
+attributes. An active deep-sleep `S:` entry reports its frequency without a
+numeric active index. A fixed state that disappears after a firmware update leaves the
+select without a current option but available so another state can be chosen.
+Both entities are unavailable when the GPU does not expose FCLK control or the
+daemon is too old to send the `gpu.fclk` block.
+
+Pinning FCLK raises idle power slightly and is a workaround for the Strix Halo
+GPU+NPU Data Fabric issue, not a guarantee. See
+[Configuration](configuration.md#gpu) for startup delay, retry and firmware
+caveats.
 
 Two more sensors live on the daemon device:
 
@@ -298,7 +327,7 @@ component device where possible:
 | Device | Configuration entities |
 |---|---|
 | Framework Power Daemon | Platform Profile, Idle Timeout, Persist Metrics |
-| GPU | Monitoring, Poll Interval |
+| GPU | Monitoring, Poll Interval; FCLK Mode is a dedicated live control |
 | NPU | Monitoring, Poll Interval |
 | Fan | Control, Start/Full Temperature, Hysteresis |
 | LED | Frame Interval (Mode remains the live control) |
@@ -393,6 +422,8 @@ entities:
   - sensor.nvme_nvme0_percentage_used
   - sensor.llm_requests_today
   - sensor.npu_power
+  - select.gpu_fclk_mode
+  - sensor.gpu_fclk_frequency
   - sensor.fan_speed
   - select.npu_power_mode
   - select.fan_mode
@@ -427,5 +458,17 @@ the IDs of its entities unless you disable that behaviour during the rename.
 - LED select unavailable: install `framework_tool` and run the daemon as root.
   `monitors.led` reports `unsupported` when the tool is missing and `error` when
   a write fails. Off is the default mode.
+- FCLK entities unavailable: update the daemon and check that GPU monitoring is
+  enabled and the GPU exposes `power_dpm_force_performance_level` and
+  `pp_dpm_fclk`. A pinned mode waits 30 seconds after startup, then reports
+  `waiting` until its first attempt. The API returns `400` for a rejected write;
+  if the previous state cannot be restored or the rollback cannot be confirmed,
+  `last_error` is retained, `retrying` stays true while the target is retried,
+  `monitors.gpu_fclk` reports `error` and the daemon health degrades until
+  read-back confirms the target. A verified rollback leaves the restored state
+  intact and clears the error on the next successful observation.
+- A fixed FCLK state is missing from the select or shows no current option:
+  the DPM table changed (or the saved index no longer exists). Pick an available
+  state or `auto`; the daemon deliberately does not substitute another state.
 
 See [Troubleshooting](troubleshooting.md) for daemon-side issues.

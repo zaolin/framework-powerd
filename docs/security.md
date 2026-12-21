@@ -59,7 +59,8 @@ leaves the control plane open. Only use it with `server.address=localhost`.
 ## Rate limiting
 
 `POST /mode`, `POST /activity`, `POST /npu/power-mode`, `POST /fan/mode`,
-`POST /led/mode`, `PUT /config` and `POST /daemon/restart` are limited to
+`POST /gpu/fclk-mode`, `POST /led/mode`, `PUT /config` and
+`POST /daemon/restart` are limited to
 1 request/second with a burst of 5 per client IP. The limiter keys on
 the IP, not the TCP source port, so opening new connections does not bypass it.
 Idle buckets are pruned.
